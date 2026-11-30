@@ -16,6 +16,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  CHANNEL_PROVIDERS,
   ZCODE_CLI_PROVIDER_NAME,
   ZCODE_CLI_TOOL_NAME,
   ZCODE_PROVIDER_NAME,
@@ -415,4 +416,34 @@ test('cli provider: no session for the directory means no --resume, not an error
   const result = await provider.start({ prompt: PROMPT, cwd: '/tmp/unclaimed' }).result
   assert.equal(result.stopReason, 'completed')
   assert.equal(seen[0].sessionId, '')
+})
+
+// ---- 通道 → provider 的映射（zcode_dispatch 靠它选后端）--------------------
+//
+// zcode_dispatch 的「按策略选中哪条通道」在 channels.test.mjs 里测；这里测的是
+// 它挑完通道之后**映射到哪个 provider** 这一层——映射表住在 provider.js，
+// 所以它属于这个文件的职责范围。
+
+test('the channel -> provider map points at the two registered backends', () => {
+  assert.equal(CHANNEL_PROVIDERS.cdp, ZCODE_PROVIDER_NAME)
+  assert.equal(CHANNEL_PROVIDERS.cli, ZCODE_CLI_PROVIDER_NAME)
+  // 'manual' 故意**不在**表里：手动派单不起子代理，它直接回一份清单。
+  // 把它映射到某个 provider 会让人以为「派给 ZCode 了」，其实没有。
+  assert.equal(CHANNEL_PROVIDERS.manual, undefined)
+  assert.deepEqual(Object.keys(CHANNEL_PROVIDERS).sort(), ['cdp', 'cli'])
+})
+
+test('the map is frozen so a plugin cannot repoint a channel at another backend', () => {
+  assert.equal(Object.isFrozen(CHANNEL_PROVIDERS), true)
+})
+
+test('each mapped channel resolves to a provider that can actually start', () => {
+  for (const [channel, providerName] of Object.entries(CHANNEL_PROVIDERS)) {
+    const provider = channel === 'cdp'
+      ? new ZcodeSubagentProvider(providerName, { runAsk: async () => ({ status: 'ok', answer: 'ok' }) })
+      : new ZcodeCliSubagentProvider(providerName, { runCli: async () => ({ status: 'ok', text: 'ok' }) })
+    assert.equal(provider.name, providerName)
+    assert.equal(typeof provider.start, 'function')
+    assert.equal(provider.capabilities.depthLimit, false, `${channel} stays an external backend`)
+  }
 })

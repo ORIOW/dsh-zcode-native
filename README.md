@@ -111,12 +111,16 @@ dsh plugin --profile web add "github:ORIOW/dsh-zcode-native#v0.2.0"
 | `cliEntry` | string | `''` | `zcode.cjs` 的绝对路径；留空按安装位置自动找 |
 | `cliTimeoutMs` | number | `600000` | 一次 CLI 派活的超时（毫秒） |
 | `cliSessionId` | string | `''` | 显式指定复用的 ZCode 会话 id（界面里可复制）。留空则按派活工作目录自动认领该目录最新的一条会话 |
+| `channelPolicyFile` | string | `''` | 通道策略文件路径；留空则用 `~/.dsh/dsh-zcode-native/channel-policy.json`（见「三通道选择器」） |
 
 ## 能力清单
 
-宿主里共四个工具：`subagent_zcode`（CDP 派活）、`subagent_zcode_cli`（无头 CLI
+宿主里共六个工具：`subagent_zcode`（CDP 派活）、`subagent_zcode_cli`（无头 CLI
 派活）、`zcode_launch`（找并启动 ZCode 的调试端口）、`zcode_dispatch_checklist`
-（前两条都够不到时的人工清单；`cliEnabled: false` 时这个也只有三个）。下面逐项说明。
+（前两条都够不到时的人工清单）、`zcode_dispatch`（**按通道策略派活的默认入口**）、
+`zcode_channels`（会话侧读写通道策略）。下面逐项说明。
+
+> `cliEnabled: false` 时 CLI 后端连同它的工具一起去掉，剩五个。
 
 ### HTTP 接口（host 半身，仅 loopback，响应带 `cache-control: no-store`）
 
@@ -124,6 +128,12 @@ dsh plugin --profile web add "github:ORIOW/dsh-zcode-native#v0.2.0"
   用户名 / token 长度，见下文安全边界）、客户端可达性与版本、套餐
   （planId / name / status / 起止时间 / entitlements）、余额（见下）、
   catalog 模板清单。`cacheMs` 内返回缓存。
+- **`GET /plugins/dsh-zcode-native/channels`**：读通道策略，返回
+  `{ at, order, enabled, selected }`（`selected` 是当前生效的通道 id 或 `null`）。
+- **`POST /plugins/dsh-zcode-native/channels`**：改通道策略。请求体
+  `{ order?: string[], enabled?: { cdp?, cli?, manual? } }`，校验通过后写盘并返回
+  新策略；`order` 不是三通道 id 的全排列、`enabled` 的值不是 boolean、或出现
+  未知字段都返回 **400**。详见「三通道选择器」。
 - **`POST /plugins/dsh-zcode-native/ask`**：派活。请求体 `{"prompt": "..."}`
   （上限 64 KiB），把 prompt 送进 ZCode 的输入框并取回答案，返回
   `{ status: 'ok'|'timeout'|'error', answer?/partialText?, elapsedMs, error? }`。
@@ -301,11 +311,40 @@ macOS 读 `Info.plist`、Linux 跑 `--version`；读不到按未知处理，照�
 清单里出现的 `zcode_ask` / `zcode_status` 属于姊妹插件 dsh-zcode：前者对应本插件的
 `subagent_zcode`，后者对应 HTTP 路由 `/plugins/dsh-zcode-native/status`。
 
-### 侧边栏看板
+### 侧边栏通道选择器
 
-DSH 界面右侧边栏（Subagents / Tasks 旁）出现「ZCode」tab：账号、套餐到期
-倒计时、余额、客户端版本与可达性、catalog 模板数；底部有更新时间与手动刷新
-按钮。可在「插件 → 已安装 → dsh-zcode-native」页里关掉。
+DSH 界面右侧边栏（Subagents / Tasks 旁）出现「ZCode」tab，里面是**三通道选择器**
+而不是旧的状态看板：CDP / CLI / 手动派单三行，每行一个启用开关，拖动行可以重排
+优先级（序号 1/2/3 随重排更新，拖到哪一行就落在那一行的位置）。底部一行显示当前
+生效的通道与客户端可达性。可在「插件 → 已安装 → dsh-zcode-native」页里关掉。
+
+开关与重排都是**乐观更新 → POST /channels**：界面立刻变，写请求串行排队；POST
+失败**回滚到服务端读回来的状态**（服务端才是权威），并显示原因（「保存失败，已
+回滚：…」），不静默吞掉。
+
+同一份策略也能在会话里改：让 agent 调 `zcode_channels`，或直接说「以后用
+CLI」「把手动派单排第一」。完整说明见
+[docs/zcode-native/CHANNELS.md](docs/zcode-native/CHANNELS.md)。
+
+### 三通道选择器
+
+通道策略 = `{ order: ['cdp','cli','manual'], enabled: { cdp, cli, manual } }`：
+`order` 是三通道 id 的全排列（索引 0 = 最高优先级），`selected` = `order` 里第一条
+被启用的通道，一条都没启用就是 `null`。策略落在
+`~/.dsh/dsh-zcode-native/channel-policy.json`（不入库），网页与会话改的是同一份。
+
+新增两个工具：
+
+- **`zcode_dispatch`**：**默认**派发入口。按策略选中优先级最高且被启用的通道：
+  `cdp`/`cli` 起对应 provider 的子代理，`manual` 直接回人工清单，一条都没启用
+  就回 `kind:'no-channel'` 让 agent 去问用户开哪条（**不替用户挑**）。既有四个工具
+  保留为「就用这条通道」的显式 override。
+- **`zcode_channels`**：会话侧读写策略。不传参 = 读当前；传 `order`/`enabled` =
+  校验 + 合并 + 写盘 + 返回新策略。
+
+**不做跨通道的异步自动回退**：activation 是异步的，工具内没法 await 到某条通道失败
+再换下一条。优先级只决定「激活哪一条」；激活后那条失败时，provider 里既有的
+`withChecklistHint()` 会提示 agent 转人工清单（manual）。
 
 ## 用法示例
 
@@ -342,6 +381,9 @@ DSH 界面右侧边栏（Subagents / Tasks 旁）出现「ZCode」tab：账号�
   `/status` 如实报告 `{"available": false, "reason": "..."}`，**绝不显示
   猜测的数值**。
 - 所有 HTTP 路由只接受 loopback 来源（`127.0.0.0/8`、`::1`），其余 403。
+- `POST /channels` 能改「agent 能用哪条通道」，所以它和 `GET /channels` 一样
+  只收 loopback；策略文件落在用户自己的 `~/.dsh/` 下，不进仓库，也不含任何
+  凭据（只有三个通道 id 与三个布尔值）。
 
 ## 日志
 

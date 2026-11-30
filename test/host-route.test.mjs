@@ -4,7 +4,8 @@
  * `lib/index.js` imports '@deepseek-ai/schemastery' and '@deepseek-ai/dsh-tools',
  * which only exist inside the Desktop asar. To load the real module bare we copy
  * the host files into a temp dir that has stub node_modules — the source under
- * test is the real one.
+ * test is the real one. That setup lives in ./host-harness.mjs so this file and
+ * channels.test.mjs share one copy of it.
  *
  * Proves:
  *   - M1/M3: the routes register through ctx.inject(['webServer']) (ctx.get
@@ -16,198 +17,20 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, writeFileSync, copyFileSync, rmSync } from 'node:fs'
-import { join, dirname } from 'node:path'
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-
-const here = dirname(fileURLToPath(import.meta.url))
-const SRC = join(here, '..', 'lib')
-const ROOT = join(tmpdir(), `zn-host-${process.pid}`)
-mkdirSync(join(ROOT, 'lib'), { recursive: true })
-mkdirSync(join(ROOT, 'node_modules', '@deepseek-ai', 'schemastery'), { recursive: true })
-mkdirSync(join(ROOT, 'node_modules', '@deepseek-ai', 'dsh-tools'), { recursive: true })
-
-writeFileSync(
-  join(ROOT, 'node_modules', '@deepseek-ai', 'schemastery', 'package.json'),
-  JSON.stringify({ name: '@deepseek-ai/schemastery', version: '0.0.0-stub', type: 'module', main: 'index.js', exports: { '.': './index.js' } }),
-)
-writeFileSync(
-  join(ROOT, 'node_modules', '@deepseek-ai', 'schemastery', 'index.js'),
-  `const chain = () => { const o = {}; o.default = (v) => { o._d = v; return o }; o.description = () => o; return o }
-export default { object: (shape) => ({ shape }), number: chain, string: chain, boolean: chain }`,
-)
-
-// defineTool stub: keeps the shape the host enforces (name/description/
-// parameters/output.schema+render/execute) and rejects the mistakes that the
-// real compiler would reject, without pulling in the asar.
-writeFileSync(
-  join(ROOT, 'node_modules', '@deepseek-ai', 'dsh-tools', 'package.json'),
-  JSON.stringify({ name: '@deepseek-ai/dsh-tools', version: '0.0.0-stub', type: 'module', main: 'index.js', exports: { '.': './index.js' } }),
-)
-writeFileSync(
-  join(ROOT, 'node_modules', '@deepseek-ai', 'dsh-tools', 'index.js'),
-  `export function defineTool(options) {
-  if (!options || typeof options.name !== 'string' || options.name.length === 0) throw new Error('defineTool: name required')
-  if (typeof options.description !== 'string' || options.description.length === 0) throw new Error('defineTool: description required')
-  if (typeof options.execute !== 'function') throw new Error('defineTool: execute required')
-  if (!options.parameters || typeof options.parameters !== 'object') throw new Error('defineTool: parameters required')
-  for (const [key, spec] of Object.entries(options.parameters)) {
-    if (typeof spec?.type !== 'string') throw new Error('defineTool: parameter ' + key + ' needs a type')
-    if (spec.required === true && spec.type === 'string' && typeof spec.description !== 'string') throw new Error('defineTool: required parameter ' + key + ' needs a description')
-  }
-  if (!options.output || typeof options.output.render !== 'function') throw new Error('defineTool: output.render required')
-  if (!options.output.schema || options.output.schema.type !== 'object') throw new Error('defineTool: output.schema must be an object root')
-  return options
-}`,
-)
-
-writeFileSync(join(ROOT, 'package.json'), JSON.stringify({ name: 'zn-host-test', type: 'module', private: true }))
-for (const f of ['index.js', 'status.js', 'cdp.js', 'ask.js', 'provider.js', 'launch.js', 'cli.js', 'checklist.js', 'checklist.md', 'sessions.js']) copyFileSync(join(SRC, f), join(ROOT, 'lib', f))
-
-// POST /ask 会碰到两个对外说话的叶子模块：CDP（lib/ask.js）与真实的
-// `node <zcode.cjs>` 子进程（lib/cli.js）。两者都不属于单元测试。真实实现原样
-// 留在 *-impl.js，同名入口换成一个记账的壳：路由本身（index.js）、provider 接线
-// 仍然是真源码，壳只让「选了哪个后端、传了什么参数、回了什么响应体」可观测。
-for (const leaf of ['ask', 'cli']) {
-  copyFileSync(join(ROOT, 'lib', `${leaf}.js`), join(ROOT, 'lib', `${leaf}-impl.js`))
-}
-writeFileSync(join(ROOT, 'lib', 'ask.js'), `export * from './ask-impl.js'
-export const calls = []
-export const state = { next: null }
-export async function ask(config, prompt, deps) {
-  calls.push({ config, prompt, deps })
-  if (state.next instanceof Error) throw state.next
-  return state.next ?? { status: 'ok', answer: 'fake cdp answer', elapsedMs: 1 }
-}`)
-writeFileSync(join(ROOT, 'lib', 'cli.js'), `export * from './cli-impl.js'
-export const calls = []
-export const state = { next: null }
-export function runCliPrompt(config, prompt, deps) {
-  calls.push({ config, prompt, deps })
-  if (state.next instanceof Error) return Promise.reject(state.next)
-  return Promise.resolve(state.next ?? { status: 'ok', text: 'fake cli answer', exitCode: 0, elapsedMs: 1 })
-}`)
-
-const mod = await import(pathToFileURL(join(ROOT, 'lib', 'index.js')).href)
-// The very same module instances index.js was just wired against.
-const askStub = await import(pathToFileURL(join(ROOT, 'lib', 'ask.js')).href)
-const cliStub = await import(pathToFileURL(join(ROOT, 'lib', 'cli.js')).href)
-test.after(() => rmSync(ROOT, { recursive: true, force: true }))
-
-/** Minimal cordis-ish ctx: records injects/effects, wires fake services. */
-function fakeCtx() {
-  const routes = []
-  const injects = []
-  const subagents = {
-    providers: [],
-    activations: [],
-    registerProvider(provider) {
-      // 契约：单参数，收 provider 对象本身。
-      if (arguments.length !== 1) throw new Error('registerProvider takes exactly one argument')
-      this.providers.push(provider)
-      return () => {}
-    },
-    async startActivation(spec) {
-      this.activations.push(spec)
-      return { childId: 'zcode-test-child' }
-    },
-  }
-  const tools = {
-    definitions: [],
-    register(definition) {
-      this.definitions.push(definition)
-      return () => {}
-    },
-  }
-  return {
-    routes,
-    injects,
-    subagents,
-    tools,
-    inject(deps, cb) {
-      injects.push([...deps])
-      if (deps.includes('webServer')) {
-        cb({ webServer: { register: (route) => { routes.push(route); return () => {} } } })
-        return
-      }
-      cb({ subagents, tools })
-    },
-    effect(fn) { fn(); return () => {} },
-  }
-}
-
-/**
- * A fake request whose body arrives asynchronously, the way a socket delivers it:
- * readRequestBody() only resolves after the 'end' event, so a synchronously
- * prepopulated object would not exercise the handler's await.
- */
-function fakeRequest(method, socket, json) {
-  const handlers = new Map()
-  const payload = Buffer.from(typeof json === 'string' ? json : JSON.stringify(json))
-  const request = {
-    method,
-    socket,
-    destroys: 0,
-    on(event, handler) {
-      handlers.set(event, handler)
-      return request
-    },
-    destroy() { request.destroys += 1 },
-  }
-  setImmediate(() => {
-    handlers.get('data')?.(payload)
-    handlers.get('end')?.()
-  })
-  return request
-}
-
-/** Drive the registered handler with a fake req/res pair. */
-async function call(route, options = {}) {
-  const method = options.method ?? 'GET'
-  // Deliberately NOT a destructuring default: `undefined` must reach the handler
-  // as-is, otherwise the helper would mask the very case under test.
-  const remoteAddress = 'remoteAddress' in options ? options.remoteAddress : '127.0.0.1'
-  let status = 0
-  let headers = {}
-  let body = ''
-  // 真实的 http.ServerResponse 是 EventEmitter：路由的 cli 分支靠 `close` 事件判断
-  // 客户端是否已经走了，所以假 res 也得能发事件，否则那条路径永远测不到。
-  const listeners = new Map()
-  const res = {
-    writableEnded: false,
-    writeHead(s, h) { status = s; headers = h },
-    end(p) { body = p ?? ''; res.writableEnded = true },
-    on(event, handler) { listeners.set(event, handler); return res },
-    emit(event, value) { listeners.get(event)?.(value); return res },
-  }
-  const socket = options.noSocket ? undefined : { remoteAddress }
-  const request = options.json === undefined
-    ? { method, socket }
-    : fakeRequest(method, socket, options.json)
-  await route.handler(request, res)
-  return { status, headers, body, res }
-}
-
-/** The /ask route the plugin registered (routes are exact-kind, matched by path). */
-function askRouteOf(ctx) {
-  return ctx.routes.find((route) => route.path === '/plugins/dsh-zcode-native/ask')
-}
-
-/** Clear what the recording backends saw; called by every /ask route test. */
-function resetBackends() {
-  askStub.calls.length = 0
-  askStub.state.next = null
-  cliStub.calls.length = 0
-  cliStub.state.next = null
-}
-
-/** Apply the plugin once with the given config. */
-function boot(config = { debugPort: 9333, cacheMs: 15000 }) {
-  const ctx = fakeCtx()
-  mod.apply(ctx, config)
-  return ctx
-}
+import {
+  askRouteOf,
+  askStub,
+  boot,
+  call,
+  channelsRouteOf,
+  cliStub,
+  fakeRequest,
+  mod,
+  resetBackends,
+} from './host-harness.mjs'
 
 test('inject is ["webServer"] and both service groups register through ctx.inject', () => {
   assert.deepEqual(mod.inject, ['webServer'])
@@ -215,10 +38,12 @@ test('inject is ["webServer"] and both service groups register through ctx.injec
   // webServer first (routes), then the M4 pair (provider + tool). 延后注册是刻意的：
   // ctx.get 在 apply 时刻拿不到这些服务。
   assert.deepEqual(ctx.injects, [['webServer'], ['subagents', 'tools']])
-  // M3 added POST /ask next to the M1 status route.
-  assert.equal(ctx.routes.length, 2)
+  // M3 added POST /ask next to the M1 status route; the channel selector
+  // added GET/POST /channels (one exact route, method dispatched inside).
+  assert.equal(ctx.routes.length, 3)
   assert.equal(ctx.routes[0].path, '/plugins/dsh-zcode-native/status')
   assert.equal(ctx.routes[1].path, '/plugins/dsh-zcode-native/ask')
+  assert.equal(ctx.routes[2].path, '/plugins/dsh-zcode-native/channels')
 })
 
 test('route is exact-kind and answers JSON with no-store', async () => {
@@ -262,6 +87,46 @@ test('cacheMs serves the second call from cache', async () => {
   assert.equal(a.body, b.body)
 })
 
+// ---- /channels: 通道策略路由的 loopback 与方法限制 ------------------------
+//
+// 路由本体与校验逻辑的完整用例在 channels.test.mjs；这里只钉住「谁能改
+// 策略」这条安全边界——策略决定 agent 能用哪条通道，局域网里的机器不该能改。
+
+test('/channels refuses non-loopback callers', async () => {
+  const route = channelsRouteOf(boot())
+  assert.ok(route, 'the /channels route must be registered')
+  for (const addr of ['10.0.0.5', '192.168.1.9', undefined, null, '']) {
+    const res = await call(route, { remoteAddress: addr })
+    assert.equal(res.status, 403, `addr=${addr} must be refused`)
+  }
+  assert.equal((await call(route, { noSocket: true })).status, 403)
+})
+
+test('/channels accepts the loopback forms', async () => {
+  const route = channelsRouteOf(boot())
+  for (const addr of ['127.0.0.1', '127.5.6.7', '::1', '::ffff:127.0.0.1']) {
+    const res = await call(route, { remoteAddress: addr })
+    assert.equal(res.status, 200, `addr=${addr} must be allowed`)
+  }
+})
+
+test('/channels refuses other methods with 405', async () => {
+  const route = channelsRouteOf(boot())
+  for (const method of ['PUT', 'DELETE', 'PATCH']) {
+    const res = await call(route, { method })
+    assert.equal(res.status, 405, `method=${method} must be refused`)
+  }
+})
+
+test('/channels registers exactly ONE exact route for both methods', () => {
+  // 宿主的 webServer 对重复的 (kind, path) 抛错，所以 GET 与 POST 必须共用
+  // 一条路由、handler 内部分派。两条同 path 的注册会直接把宿主打挂。
+  const ctx = boot()
+  const channels = ctx.routes.filter((route) => route.path === '/plugins/dsh-zcode-native/channels')
+  assert.equal(channels.length, 1)
+  assert.equal(channels[0].kind, 'exact')
+})
+
 // ---- M4: 原生子代理接线 ----------------------------------------------------
 
 test('M4: provider is registered as "zcode" and carries the config through', () => {
@@ -278,7 +143,7 @@ test('M4: provider is registered as "zcode" and carries the config through', () 
 
 test('M4: subagent_zcode is registered with a self-contained prompt contract', () => {
   const ctx = boot()
-  assert.equal(ctx.tools.definitions.length, 4, 'subagent_zcode, subagent_zcode_cli, zcode_launch and zcode_dispatch_checklist')
+  assert.equal(ctx.tools.definitions.length, 6, 'the four original tools plus zcode_dispatch and zcode_channels')
   const tool = ctx.tools.definitions.find((entry) => entry.name === 'subagent_zcode')
   assert.equal(tool.name, 'subagent_zcode')
   assert.deepEqual(Object.keys(tool.parameters).sort(), ['description', 'prompt'])
@@ -373,7 +238,7 @@ test('cli backend: cliEnabled false removes the provider and its tool, leaving M
   assert.deepEqual(ctx.subagents.providers.map((entry) => entry.name), ['zcode'])
   assert.deepEqual(
     ctx.tools.definitions.map((entry) => entry.name).sort(),
-    ['subagent_zcode', 'zcode_dispatch_checklist', 'zcode_launch'],
+    ['subagent_zcode', 'zcode_channels', 'zcode_dispatch', 'zcode_dispatch_checklist', 'zcode_launch'],
   )
 })
 

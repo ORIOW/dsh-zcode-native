@@ -11,3 +11,15 @@ coverage/
 
 # DSH workspace state (skills etc.) — not part of the plugin
 .dsh/
+
+# DSH→AutoClaw file-handoff queue/results (local paths, never commit)
+autoclaw_tasks/
+autoclaw_results/
+
+# DSH internal-session task orders/results (local paths, never commit)
+dsh_tasks/
+dsh_results/
+
+# The channel policy is per-user state. It normally lives under ~/.dsh/, but a
+# relative channelPolicyFile could drop it here — either way it stays out of git.
+channel-policy.json
