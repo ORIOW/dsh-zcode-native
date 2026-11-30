@@ -23,3 +23,8 @@ dsh_results/
 # The channel policy is per-user state. It normally lives under ~/.dsh/, but a
 # relative channelPolicyFile could drop it here — either way it stays out of git.
 channel-policy.json
+
+# Session paste files (contain local paths, never commit)
+pastes/
+# Hallmark redesign working files (before/after stylesheets and lint records)
+.hallmark/
