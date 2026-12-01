@@ -402,35 +402,35 @@ async function mountSelector(sandboxOptions) {
   return { tree: latest(), requests, render }
 }
 
-test('the sidebar panel renders the three channels in the policy order', async () => {
+test('the sidebar panel renders the four channels in the policy order', async () => {
   const { tree } = await mountSelector({
     policy: {
       at: '2026-11-30T00:00:00.000Z',
-      order: ['cli', 'cdp', 'manual'],
-      enabled: { cdp: true, cli: false, manual: true },
+      order: ['cli', 'cdp', 'manual', 'app-server'],
+      enabled: { 'app-server': true, cdp: true, cli: false, manual: true },
       selected: 'cdp',
     },
   })
 
   const rows = channelRows(tree)
-  assert.equal(rows.length, 3, 'exactly three channel rows')
+  assert.equal(rows.length, 4, 'exactly four channel rows')
   // 顺序跟着策略走（这里策略把 cli 排到了第一）。
   const names = rows.map((row) => textOf(collect(row).find((n) => n.props?.className === 'zkn-chan-name')))
-  assert.deepEqual(names, ['CLI', 'CDP', '手动派单'])
+  assert.deepEqual(names, ['CLI', 'CDP', '手动派单', 'App Server'])
 })
 
 test('every channel row carries an enable/disable switch and a priority rank', async () => {
   const { tree } = await mountSelector({
     policy: {
       at: '2026-11-30T00:00:00.000Z',
-      order: ['cdp', 'cli', 'manual'],
-      enabled: { cdp: true, cli: false, manual: true },
+      order: ['cdp', 'cli', 'manual', 'app-server'],
+      enabled: { 'app-server': true, cdp: true, cli: false, manual: true },
       selected: 'cdp',
     },
   })
 
   const rows = channelRows(tree)
-  assert.equal(rows.length, 3)
+  assert.equal(rows.length, 4)
 
   rows.forEach((row, index) => {
     const toggle = toggleOf(row)
@@ -446,11 +446,12 @@ test('every channel row carries an enable/disable switch and a priority rank', a
     assert.equal(textOf(rank), String(index + 1))
   })
 
-  // enabled 状态要反映在开关上：cdp 启用、cli 禁用。
+  // enabled 状态要反映在开关上：cdp 启用、cli 禁用、app-server 启用。
   const toggles = rows.map(toggleOf)
   assert.equal(toggles[0].props['aria-pressed'], true)
   assert.equal(toggles[1].props['aria-pressed'], false)
   assert.equal(toggles[2].props['aria-pressed'], true)
+  assert.equal(toggles[3].props['aria-pressed'], true)
   assert.match(textOf(toggles[0]), /已启用/)
   assert.match(textOf(toggles[1]), /已禁用/)
 })
@@ -459,8 +460,8 @@ test('the rows are draggable and carry the drop handlers that reorder them', asy
   const { tree } = await mountSelector({
     policy: {
       at: '2026-11-30T00:00:00.000Z',
-      order: ['cdp', 'cli', 'manual'],
-      enabled: { cdp: true, cli: true, manual: true },
+      order: ['cdp', 'cli', 'manual', 'app-server'],
+      enabled: { 'app-server': true, cdp: true, cli: true, manual: true },
       selected: 'cdp',
     },
   })
@@ -480,8 +481,8 @@ test('the footer reports the active channel', async () => {
   const { tree } = await mountSelector({
     policy: {
       at: '2026-11-30T00:00:00.000Z',
-      order: ['cdp', 'cli', 'manual'],
-      enabled: { cdp: true, cli: false, manual: true },
+      order: ['cdp', 'cli', 'manual', 'app-server'],
+      enabled: { 'app-server': true, cdp: true, cli: false, manual: true },
       selected: 'cdp',
     },
   })
@@ -495,8 +496,8 @@ test('the footer says "no channel" when every channel is disabled', async () => 
   const { tree } = await mountSelector({
     policy: {
       at: '2026-11-30T00:00:00.000Z',
-      order: ['cdp', 'cli', 'manual'],
-      enabled: { cdp: false, cli: false, manual: false },
+      order: ['cdp', 'cli', 'manual', 'app-server'],
+      enabled: { 'app-server': false, cdp: false, cli: false, manual: false },
       selected: null,
     },
   })
@@ -509,8 +510,8 @@ test('the selector only talks to the plugin loopback routes', async () => {
   const { requests } = await mountSelector({
     policy: {
       at: '2026-11-30T00:00:00.000Z',
-      order: ['cdp', 'cli', 'manual'],
-      enabled: { cdp: true, cli: true, manual: true },
+      order: ['cdp', 'cli', 'manual', 'app-server'],
+      enabled: { 'app-server': true, cdp: true, cli: true, manual: true },
       selected: 'cdp',
     },
   })
@@ -553,8 +554,8 @@ test('a failed save rolls back to the SERVER state, not to a stale local snapsho
   const { sandbox, loads, render, latest } = makeSelectorSandbox({
     policy: {
       at: '2026-11-30T00:00:00.000Z',
-      order: ['cdp', 'cli', 'manual'],
-      enabled: { cdp: true, cli: true, manual: true },
+      order: ['cdp', 'cli', 'manual', 'app-server'],
+      enabled: { 'app-server': true, cdp: true, cli: true, manual: true },
       selected: 'cdp',
     },
   })
@@ -573,8 +574,8 @@ test('a failed save rolls back to the SERVER state, not to a stale local snapsho
       status: 200,
       json: () => Promise.resolve({
         at: '2026-11-30T00:00:00.000Z',
-        order: ['cdp', 'cli', 'manual'],
-        enabled: { cdp: true, cli: false, manual: true },
+        order: ['cdp', 'cli', 'manual', 'app-server'],
+        enabled: { 'app-server': true, cdp: true, cli: false, manual: true },
         selected: 'cdp',
       }),
       text: () => Promise.resolve(''),
@@ -612,8 +613,8 @@ test('a dropped row lands ON the target position, not one past it', async () => 
   const { sandbox, loads, render, latest } = makeSelectorSandbox({
     policy: {
       at: '2026-11-30T00:00:00.000Z',
-      order: ['cdp', 'cli', 'manual'],
-      enabled: { cdp: true, cli: true, manual: true },
+      order: ['cdp', 'cli', 'manual', 'app-server'],
+      enabled: { 'app-server': true, cdp: true, cli: true, manual: true },
       selected: 'cdp',
     },
   })
@@ -626,8 +627,8 @@ test('a dropped row lands ON the target position, not one past it', async () => 
         status: 200,
         json: () => Promise.resolve({
           at: '2026-11-30T00:00:00.000Z',
-          order: JSON.parse(options.body).order ?? ['cdp', 'cli', 'manual'],
-          enabled: { cdp: true, cli: true, manual: true },
+          order: JSON.parse(options.body).order ?? ['cdp', 'cli', 'manual', 'app-server'],
+          enabled: { 'app-server': true, cdp: true, cli: true, manual: true },
           selected: 'cdp',
         }),
         text: () => Promise.resolve(''),
@@ -655,7 +656,7 @@ test('a dropped row lands ON the target position, not one past it', async () => 
 
   assert.equal(posted.length, 1, 'the drop must POST the new order')
   // cdp dragged onto the manual slot (index 2) => cdp takes that slot.
-  assert.deepEqual(posted[0].order, ['cli', 'cdp', 'manual'])
+  assert.deepEqual(posted[0].order, ['cli', 'cdp', 'manual', 'app-server'])
 })
 
 test('the footer follows the optimistic update before the server answers', async () => {
@@ -665,8 +666,8 @@ test('the footer follows the optimistic update before the server answers', async
   const { sandbox, loads, render, latest } = makeSelectorSandbox({
     policy: {
       at: '2026-11-30T00:00:00.000Z',
-      order: ['cdp', 'cli', 'manual'],
-      enabled: { cdp: true, cli: true, manual: true },
+      order: ['cdp', 'cli', 'manual', 'app-server'],
+      enabled: { 'app-server': true, cdp: true, cli: true, manual: true },
       selected: 'cdp',
     },
   })
@@ -678,8 +679,8 @@ test('the footer follows the optimistic update before the server answers', async
       status: 200,
       json: () => Promise.resolve({
         at: '2026-11-30T00:00:00.000Z',
-        order: ['cdp', 'cli', 'manual'],
-        enabled: { cdp: true, cli: true, manual: true },
+        order: ['cdp', 'cli', 'manual', 'app-server'],
+        enabled: { 'app-server': true, cdp: true, cli: true, manual: true },
         selected: 'cdp',
       }),
       text: () => Promise.resolve(''),
@@ -707,7 +708,7 @@ test('the footer follows the optimistic update before the server answers', async
 
 test('a broken policy does not leave the panel blank and unusable', async () => {
   // If the server ever hands back a policy without a usable order, the panel
-  // must still show the three channels so the user can fix it.
+  // must still show the four channels so the user can fix it.
   const { sandbox, loads, render, latest } = makeSelectorSandbox({
     policy: { at: '2026-11-30T00:00:00.000Z', order: [], enabled: {}, selected: null },
   })
@@ -721,7 +722,7 @@ test('a broken policy does not leave the panel blank and unusable', async () => 
   await settle()
 
   const rows = channelRows(latest())
-  assert.equal(rows.length, 3, 'a broken order must not blank the panel')
+  assert.equal(rows.length, 4, 'a broken order must not blank the panel')
   for (const row of rows) {
     assert.ok(toggleOf(row), 'every row still needs a switch so the user can fix it')
   }
@@ -733,8 +734,8 @@ test('the switch carries the visible text inside its accessible name', async () 
   const { sandbox, loads, render, latest } = makeSelectorSandbox({
     policy: {
       at: '2026-11-30T00:00:00.000Z',
-      order: ['cdp', 'cli', 'manual'],
-      enabled: { cdp: true, cli: false, manual: true },
+      order: ['cdp', 'cli', 'manual', 'app-server'],
+      enabled: { 'app-server': true, cdp: true, cli: false, manual: true },
       selected: 'cdp',
     },
   })

@@ -2,9 +2,15 @@
  * 通道策略测试 —— 纯逻辑 + /channels 路由。
  *
  * 策略模型（lib/channels.js）：
- *   { order: ['cdp','cli','manual'], enabled: { cdp, cli, manual } }
- * order 是三通道 id 的**全排列**，索引 0 = 最高优先级；selected = order 里
+ *   { order: ['app-server','cli','manual','cdp'], enabled: { … } }
+ * order 是四通道 id 的**全排列**，索引 0 = 最高优先级；selected = order 里
  * 第一条 enabled[id]===true 的；一条都没启用 → null。
+ *
+ * 默认形态（2026-12-01 用户裁定）：app-server 排第一且启用，CDP 默认**禁用**
+ * （3.17.2+ 的打包版直接拒调试端口，留着默认开启只会误导）。
+ *
+ * 存量策略（三通道形态）会被**迁移**：app-server 追加到 order 末尾并默认启用，
+ * 既有顺序与开关一律不动。
  *
  * 路由（/plugins/dsh-zcode-native/channels）：
  *   GET  → { at, order, enabled, selected }
@@ -22,7 +28,9 @@ import { tmpdir } from 'node:os'
 
 import {
   CHANNEL_IDS,
+  DEFAULT_ENABLED,
   DEFAULT_ORDER,
+  LEGACY_CHANNEL_IDS,
   POLICY_RELATIVE_PATH,
   ZCODE_CHANNELS_TOOL_NAME,
   ZCODE_DISPATCH_TOOL_NAME,
@@ -30,6 +38,7 @@ import {
   defaultPolicy,
   loadPolicy,
   mergePolicy,
+  migratePolicy,
   policyPath,
   readPatch,
   resolveChannel,
@@ -47,12 +56,15 @@ import {
   tempPolicyFile,
 } from './host-harness.mjs'
 
+/** 四条通道的一个全排列（测试里改顺序时从这里派生）。 */
+const ALL = ['app-server', 'cdp', 'cli', 'manual']
+
 // ---- 纯函数：order 校验 ----------------------------------------------------
 
-test('order must be a permutation of the three channel ids', () => {
-  const ok = validateOrder(['cli', 'manual', 'cdp'])
+test('order must be a permutation of the four channel ids', () => {
+  const ok = validateOrder(['cli', 'manual', 'cdp', 'app-server'])
   assert.equal(ok.ok, true)
-  assert.deepEqual(ok.order, ['cli', 'manual', 'cdp'])
+  assert.deepEqual(ok.order, ['cli', 'manual', 'cdp', 'app-server'])
 })
 
 test('order rejects anything that is not a full permutation', () => {
@@ -62,6 +74,7 @@ test('order rejects anything that is not a full permutation', () => {
     [['cdp', 'cdp', 'manual'], 'duplicate'],
     [['cdp', 'cli', 'nope'], 'unknown id'],
     [['cdp', 'cli', 'manual', 'manual'], 'duplicate'],
+    [['app-server', 'cdp', 'cli', 'manual', 'extra'], 'five ids'],
   ]
   for (const [order, label] of cases) {
     const result = validateOrder(order)
@@ -93,22 +106,29 @@ test('enabled rejects non-boolean values and unknown channel ids', () => {
   assert.equal(validateEnabled('cdp').ok, false)
 })
 
+test('enabled accepts the app-server channel', () => {
+  const result = validateEnabled({ 'app-server': true })
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.enabled, { 'app-server': true })
+})
+
 // ---- 纯函数：resolve -------------------------------------------------------
 
 test('resolve picks the first enabled channel in the priority order', () => {
-  assert.equal(resolveChannel({ order: ['cdp', 'cli', 'manual'], enabled: { cdp: true, cli: true, manual: true } }), 'cdp')
-  assert.equal(resolveChannel({ order: ['cdp', 'cli', 'manual'], enabled: { cdp: false, cli: true, manual: true } }), 'cli')
-  assert.equal(resolveChannel({ order: ['cdp', 'cli', 'manual'], enabled: { cdp: false, cli: false, manual: true } }), 'manual')
+  assert.equal(resolveChannel({ order: ALL, enabled: { 'app-server': true, cdp: true, cli: true, manual: true } }), 'app-server')
+  assert.equal(resolveChannel({ order: ALL, enabled: { 'app-server': false, cdp: true, cli: true, manual: true } }), 'cdp')
+  assert.equal(resolveChannel({ order: ALL, enabled: { 'app-server': false, cdp: false, cli: true, manual: true } }), 'cli')
+  assert.equal(resolveChannel({ order: ALL, enabled: { 'app-server': false, cdp: false, cli: false, manual: true } }), 'manual')
 })
 
 test('resolve follows the order, not the enabled map key order', () => {
   // 优先级完全由 order 决定：manual 排第一时它就是选中的那条。
-  const policy = { order: ['manual', 'cli', 'cdp'], enabled: { cdp: true, cli: true, manual: true } }
+  const policy = { order: ['manual', 'cli', 'cdp', 'app-server'], enabled: { 'app-server': true, cdp: true, cli: true, manual: true } }
   assert.equal(resolveChannel(policy), 'manual')
 })
 
 test('resolve returns null when no channel is enabled', () => {
-  assert.equal(resolveChannel({ order: ['cdp', 'cli', 'manual'], enabled: { cdp: false, cli: false, manual: false } }), null)
+  assert.equal(resolveChannel({ order: ALL, enabled: { 'app-server': false, cdp: false, cli: false, manual: false } }), null)
 })
 
 test('resolve tolerates a missing/incomplete policy', () => {
@@ -120,16 +140,16 @@ test('resolve tolerates a missing/incomplete policy', () => {
 // ---- 纯函数：merge ---------------------------------------------------------
 
 test('merge replaces only the side that was given', () => {
-  const current = { order: ['cdp', 'cli', 'manual'], enabled: { cdp: true, cli: true, manual: true } }
-  const onlyOrder = mergePolicy(current, { order: ['cli', 'cdp', 'manual'] })
+  const current = { order: ALL, enabled: { 'app-server': true, cdp: true, cli: true, manual: true } }
+  const onlyOrder = mergePolicy(current, { order: ['cli', 'cdp', 'manual', 'app-server'] })
   assert.equal(onlyOrder.ok, true)
-  assert.deepEqual(onlyOrder.policy.order, ['cli', 'cdp', 'manual'])
+  assert.deepEqual(onlyOrder.policy.order, ['cli', 'cdp', 'manual', 'app-server'])
   assert.deepEqual(onlyOrder.policy.enabled, current.enabled, 'enabled keeps its value')
 
   const onlyEnabled = mergePolicy(current, { enabled: { cli: false } })
   assert.equal(onlyEnabled.ok, true)
   assert.deepEqual(onlyEnabled.policy.order, current.order, 'order keeps its value')
-  assert.deepEqual(onlyEnabled.policy.enabled, { cdp: true, cli: false, manual: true })
+  assert.deepEqual(onlyEnabled.policy.enabled, { 'app-server': true, cdp: true, cli: false, manual: true })
 })
 
 test('merge with an empty patch changes nothing', () => {
@@ -149,7 +169,7 @@ test('merge rejects an invalid patch and leaves the current policy alone', () =>
 // ---- 纯函数：共享的补丁校验（路由与工具共用同一份） ------------------------
 
 test('readPatch only accepts order and enabled', () => {
-  const ok = readPatch({ order: ['cdp', 'cli', 'manual'], enabled: { cdp: true } })
+  const ok = readPatch({ order: ALL, enabled: { cdp: true } })
   assert.equal(ok.ok, true)
   assert.deepEqual(Object.keys(ok.patch).sort(), ['enabled', 'order'])
 })
@@ -165,8 +185,42 @@ test('applyPolicyPatch is the single validation path for route and tool', () => 
   const current = defaultPolicy()
   const applied = applyPolicyPatch(current, { enabled: { cli: false } })
   assert.equal(applied.ok, true)
-  assert.deepEqual(applied.policy.enabled, { cdp: true, cli: false, manual: true })
+  assert.deepEqual(applied.policy.enabled, { 'app-server': true, cdp: false, cli: false, manual: true })
   assert.equal(applyPolicyPatch(current, { order: ['cdp', 'cli'] }).ok, false)
+})
+
+// ---- 纯函数：存量策略迁移 --------------------------------------------------
+
+test('a legacy three-channel policy migrates with app-server appended and enabled', () => {
+  const migrated = migratePolicy({
+    order: ['manual', 'cli', 'cdp'],
+    enabled: { cdp: true, cli: true, manual: true },
+  })
+  assert.equal(migrated.ok, true)
+  assert.equal(migrated.migrated, true)
+  // 新通道**追加到末尾**：用户现行的 manual 首位保持原样。
+  assert.deepEqual(migrated.order, ['manual', 'cli', 'cdp', 'app-server'])
+  // 新通道默认启用；既有开关一个都不动（cdp 仍开着）。
+  assert.deepEqual(migrated.enabled, { cdp: true, cli: true, manual: true, 'app-server': true })
+})
+
+test('migration refuses anything that is not a legacy policy', () => {
+  assert.equal(migratePolicy({ order: ALL, enabled: {} }).ok, false)
+  assert.equal(migratePolicy({ order: ['cdp', 'cdp'], enabled: {} }).ok, false)
+  assert.equal(migratePolicy({ order: ['cdp', 'cli', 'nope'], enabled: {} }).ok, false)
+  assert.equal(migratePolicy({}).ok, false)
+})
+
+test('loadPolicy migrates a legacy policy file instead of falling back to the defaults', () => {
+  const file = tempPolicyFile('legacy')
+  savePolicy({ order: ['manual', 'cli', 'cdp'], enabled: { cdp: true, cli: true, manual: true } }, file)
+  const loaded = loadPolicy(file)
+  assert.equal(loaded.warning, undefined, 'a legacy file is not a broken file')
+  assert.equal(loaded.migrated, true)
+  assert.deepEqual(loaded.policy.order, ['manual', 'cli', 'cdp', 'app-server'])
+  assert.equal(loaded.policy.enabled['app-server'], true)
+  assert.equal(loaded.policy.enabled.cdp, true, 'the existing cdp switch is untouched')
+  assert.equal(loaded.policy.enabled.manual, true)
 })
 
 // ---- 纯函数：持久化 --------------------------------------------------------
@@ -181,7 +235,7 @@ test('the default policy file lives under the user home, not the repo', () => {
 
 test('savePolicy writes the policy as readable JSON and loadPolicy reads it back', () => {
   const file = tempPolicyFile('roundtrip')
-  const policy = { order: ['cli', 'cdp', 'manual'], enabled: { cdp: true, cli: false, manual: true } }
+  const policy = { order: ['cli', 'cdp', 'manual', 'app-server'], enabled: { 'app-server': true, cdp: true, cli: false, manual: true } }
   savePolicy(policy, file)
   assert.equal(existsSync(file), true)
 
@@ -217,11 +271,12 @@ test('loadPolicy falls back to defaults for a missing / broken file', () => {
   assert.match(invalidResult.warning, /invalid/)
 })
 
-test('the default policy is neutral: cdp first, everything enabled', () => {
-  assert.deepEqual(DEFAULT_ORDER, ['cdp', 'cli', 'manual'])
+test('the default policy puts app-server first, cdp last, and disables CDP', () => {
+  assert.deepEqual(DEFAULT_ORDER, ['app-server', 'cli', 'manual', 'cdp'])
+  assert.deepEqual(DEFAULT_ENABLED, { 'app-server': true, cdp: false, cli: true, manual: true })
   assert.deepEqual(defaultPolicy(), {
-    order: ['cdp', 'cli', 'manual'],
-    enabled: { cdp: true, cli: true, manual: true },
+    order: ['app-server', 'cli', 'manual', 'cdp'],
+    enabled: { 'app-server': true, cdp: false, cli: true, manual: true },
   })
 })
 
@@ -238,20 +293,31 @@ test('GET /channels returns the current policy', async () => {
   assert.equal(res.status, 200)
   const body = JSON.parse(res.body)
   assert.deepEqual(Object.keys(body).sort(), ['at', 'enabled', 'order', 'selected'])
-  assert.deepEqual(body.order, ['cdp', 'cli', 'manual'])
-  assert.deepEqual(body.enabled, { cdp: true, cli: true, manual: true })
-  assert.equal(body.selected, 'cdp')
+  assert.deepEqual(body.order, ['app-server', 'cli', 'manual', 'cdp'])
+  assert.deepEqual(body.enabled, { 'app-server': true, cdp: false, cli: true, manual: true })
+  assert.equal(body.selected, 'app-server')
   assert.equal(typeof body.at, 'string')
 })
 
 test('GET /channels reflects a policy file written before startup', async () => {
   const file = tempPolicyFile('preexisting')
-  savePolicy({ order: ['manual', 'cli', 'cdp'], enabled: { cdp: false, cli: true, manual: true } }, file)
+  savePolicy({ order: ['manual', 'cli', 'cdp', 'app-server'], enabled: { 'app-server': true, cdp: false, cli: true, manual: true } }, file)
   const ctx = boot({ channelPolicyFile: file })
   const res = await call(channelsRouteOf(ctx), { method: 'GET' })
   const body = JSON.parse(res.body)
-  assert.deepEqual(body.order, ['manual', 'cli', 'cdp'])
-  // order[0] 是 manual 且 manual 被启用 ⇒ 选中的就是 manual（不是 cli）。
+  assert.deepEqual(body.order, ['manual', 'cli', 'cdp', 'app-server'])
+  // order[0] 是 manual 且 manual 被启用 ⇒ 选中的就是 manual（不是 app-server）。
+  assert.equal(body.selected, 'manual')
+})
+
+test('GET /channels serves a migrated legacy policy with app-server appended', async () => {
+  const file = tempPolicyFile('legacy-served')
+  savePolicy({ order: ['manual', 'cli', 'cdp'], enabled: { cdp: true, cli: true, manual: true } }, file)
+  const ctx = boot({ channelPolicyFile: file })
+  const body = JSON.parse((await call(channelsRouteOf(ctx), { method: 'GET' })).body)
+  assert.deepEqual(body.order, ['manual', 'cli', 'cdp', 'app-server'])
+  assert.equal(body.enabled['app-server'], true)
+  assert.equal(body.enabled.cdp, true, 'the existing cdp switch survives the migration')
   assert.equal(body.selected, 'manual')
 })
 
@@ -265,13 +331,13 @@ test('POST /channels writes the policy and returns the new state', async () => {
   const res = await call(route, { method: 'POST', json: { enabled: { cli: false } } })
   assert.equal(res.status, 200)
   const body = JSON.parse(res.body)
-  assert.deepEqual(body.enabled, { cdp: true, cli: false, manual: true })
-  assert.equal(body.selected, 'cdp')
+  assert.deepEqual(body.enabled, { 'app-server': true, cdp: false, cli: false, manual: true })
+  assert.equal(body.selected, 'app-server')
 
   // 落盘了：下一次读回还是同一份。
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), {
-    order: ['cdp', 'cli', 'manual'],
-    enabled: { cdp: true, cli: false, manual: true },
+    order: ['app-server', 'cli', 'manual', 'cdp'],
+    enabled: { 'app-server': true, cdp: false, cli: false, manual: true },
   })
   const reread = JSON.parse((await call(route, { method: 'GET' })).body)
   assert.deepEqual(reread.enabled, body.enabled)
@@ -282,11 +348,11 @@ test('POST /channels merges the side that was not given', async () => {
   const ctx = boot({ channelPolicyFile: file })
   const route = channelsRouteOf(ctx)
 
-  await call(route, { method: 'POST', json: { order: ['cli', 'cdp', 'manual'] } })
+  await call(route, { method: 'POST', json: { order: ['cli', 'cdp', 'manual', 'app-server'] } })
   const res = await call(route, { method: 'POST', json: { enabled: { manual: false } } })
   const body = JSON.parse(res.body)
-  assert.deepEqual(body.order, ['cli', 'cdp', 'manual'], 'order keeps the earlier change')
-  assert.deepEqual(body.enabled, { cdp: true, cli: true, manual: false })
+  assert.deepEqual(body.order, ['cli', 'cdp', 'manual', 'app-server'], 'order keeps the earlier change')
+  assert.deepEqual(body.enabled, { 'app-server': true, cdp: false, cli: true, manual: false })
 })
 
 test('POST /channels refuses an invalid order with 400 and changes nothing', async () => {
@@ -381,15 +447,17 @@ test('/channels refuses other methods with 405', async () => {
 
 // ---- 工具：zcode_channels --------------------------------------------------
 
-test('zcode_channels is registered next to the four existing tools', () => {
+test('zcode_channels is registered next to the existing tools', () => {
   const ctx = boot({ channelPolicyFile: tempPolicyFile('tool-reg') })
   const names = ctx.tools.definitions.map((entry) => entry.name)
   assert.ok(names.includes(ZCODE_CHANNELS_TOOL_NAME))
   assert.ok(names.includes(ZCODE_DISPATCH_TOOL_NAME))
-  // 既有 4 个工具一个都不能少。
+  // 既有工具一个都不能少。
   for (const legacy of ['subagent_zcode', 'subagent_zcode_cli', 'zcode_launch', 'zcode_dispatch_checklist']) {
     assert.ok(names.includes(legacy), `${legacy} must still be registered`)
   }
+  // 第 5 个工具：app-server 通道。
+  assert.ok(names.includes('subagent_zcode_appserver'))
 })
 
 test('zcode_channels with no arguments reads the current policy', async () => {
@@ -398,9 +466,9 @@ test('zcode_channels with no arguments reads the current policy', async () => {
   const tool = ctx.tools.definitions.find((entry) => entry.name === ZCODE_CHANNELS_TOOL_NAME)
 
   const value = await tool.execute({}, { signal: new AbortController().signal })
-  assert.deepEqual(value.order, ['cdp', 'cli', 'manual'])
-  assert.deepEqual(value.enabled, { cdp: true, cli: true, manual: true })
-  assert.equal(value.selected, 'cdp')
+  assert.deepEqual(value.order, ['app-server', 'cli', 'manual', 'cdp'])
+  assert.deepEqual(value.enabled, { 'app-server': true, cdp: false, cli: true, manual: true })
+  assert.equal(value.selected, 'app-server')
 })
 
 test('zcode_channels writes the policy and persists it', async () => {
@@ -409,17 +477,17 @@ test('zcode_channels writes the policy and persists it', async () => {
   const tool = ctx.tools.definitions.find((entry) => entry.name === ZCODE_CHANNELS_TOOL_NAME)
 
   const value = await tool.execute(
-    { order: ['manual', 'cdp', 'cli'], enabled: { manual: true, cli: false } },
+    { order: ['manual', 'cdp', 'cli', 'app-server'], enabled: { manual: true, cli: false } },
     { signal: new AbortController().signal },
   )
-  assert.deepEqual(value.order, ['manual', 'cdp', 'cli'])
-  assert.deepEqual(value.enabled, { cdp: true, cli: false, manual: true })
+  assert.deepEqual(value.order, ['manual', 'cdp', 'cli', 'app-server'])
+  assert.deepEqual(value.enabled, { 'app-server': true, cdp: false, cli: false, manual: true })
   assert.equal(value.selected, 'manual')
 
   // 落盘了，而且与路由看到的是同一份策略。
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), {
-    order: ['manual', 'cdp', 'cli'],
-    enabled: { cdp: true, cli: false, manual: true },
+    order: ['manual', 'cdp', 'cli', 'app-server'],
+    enabled: { 'app-server': true, cdp: false, cli: false, manual: true },
   })
   const viaRoute = JSON.parse((await call(channelsRouteOf(ctx), { method: 'GET' })).body)
   assert.deepEqual(viaRoute.order, value.order)
@@ -449,12 +517,39 @@ test('zcode_channels exposes both order and enabled as optional', () => {
   }
 })
 
+test('zcode_channels exposes the app-server channel in its order/enabled schema', () => {
+  const ctx = boot({ channelPolicyFile: tempPolicyFile('tool-params-as') })
+  const tool = ctx.tools.definitions.find((entry) => entry.name === ZCODE_CHANNELS_TOOL_NAME)
+  assert.deepEqual(tool.parameters.order.items.enum, [...CHANNEL_IDS])
+  assert.ok('app-server' in tool.parameters.enabled.properties)
+  assert.ok('app-server' in tool.output.schema.properties.enabled.properties)
+})
+
 // ---- 工具：zcode_dispatch 的通道选择 ---------------------------------------
+
+test('zcode_dispatch activates the app-server provider by default', async () => {
+  const file = tempPolicyFile('dispatch-appserver')
+  const ctx = boot({ channelPolicyFile: file })
+  const tool = ctx.tools.definitions.find((entry) => entry.name === ZCODE_DISPATCH_TOOL_NAME)
+
+  const value = await tool.execute(
+    { description: '读 README', prompt: '读 README.md 第一行' },
+    { agent: { id: 'agent-1' }, signal: new AbortController().signal },
+  )
+  assert.deepEqual(value, { kind: 'activation', channel: 'app-server', subagentId: 'zcode-test-child' })
+  assert.equal(ctx.subagents.activations.length, 1)
+  assert.equal(ctx.subagents.activations[0].provider, 'zcode-app-server')
+})
 
 test('zcode_dispatch activates the cdp provider when cdp is the selected channel', async () => {
   const file = tempPolicyFile('dispatch-cdp')
   const ctx = boot({ channelPolicyFile: file })
   const tool = ctx.tools.definitions.find((entry) => entry.name === ZCODE_DISPATCH_TOOL_NAME)
+  const channels = ctx.tools.definitions.find((entry) => entry.name === ZCODE_CHANNELS_TOOL_NAME)
+  await channels.execute(
+    { order: ['cdp', 'app-server', 'cli', 'manual'], enabled: { 'app-server': false, cdp: true } },
+    { signal: new AbortController().signal },
+  )
 
   const value = await tool.execute(
     { description: '读 README', prompt: '读 README.md 第一行' },
@@ -469,14 +564,10 @@ test('zcode_dispatch activates the cli provider when cli outranks cdp', async ()
   const file = tempPolicyFile('dispatch-cli')
   const ctx = boot({ channelPolicyFile: file })
   const tool = ctx.tools.definitions.find((entry) => entry.name === ZCODE_DISPATCH_TOOL_NAME)
-  await tool.execute(
-    { description: 'd', prompt: 'p' },
-    { agent: { id: 'agent-1' }, signal: new AbortController().signal },
-  )
-  // 改策略：cli 排到最前、cdp 禁用。
+  // 改策略：cli 排到最前、其余禁用。
   const channels = ctx.tools.definitions.find((entry) => entry.name === ZCODE_CHANNELS_TOOL_NAME)
   await channels.execute(
-    { order: ['cli', 'cdp', 'manual'], enabled: { cdp: false, cli: true } },
+    { order: ['cli', 'cdp', 'manual', 'app-server'], enabled: { 'app-server': false, cdp: false, cli: true } },
     { signal: new AbortController().signal },
   )
 
@@ -494,7 +585,7 @@ test('zcode_dispatch returns the manual checklist when manual is selected', asyn
   const tool = ctx.tools.definitions.find((entry) => entry.name === ZCODE_DISPATCH_TOOL_NAME)
   const channels = ctx.tools.definitions.find((entry) => entry.name === ZCODE_CHANNELS_TOOL_NAME)
   await channels.execute(
-    { order: ['manual', 'cdp', 'cli'], enabled: { cdp: false, cli: false, manual: true } },
+    { order: ['manual', 'cdp', 'cli', 'app-server'], enabled: { 'app-server': false, cdp: false, cli: false, manual: true } },
     { signal: new AbortController().signal },
   )
 
@@ -514,7 +605,7 @@ test('zcode_dispatch returns no-channel when every channel is disabled', async (
   const tool = ctx.tools.definitions.find((entry) => entry.name === ZCODE_DISPATCH_TOOL_NAME)
   const channels = ctx.tools.definitions.find((entry) => entry.name === ZCODE_CHANNELS_TOOL_NAME)
   await channels.execute(
-    { enabled: { cdp: false, cli: false, manual: false } },
+    { enabled: { 'app-server': false, cdp: false, cli: false, manual: false } },
     { signal: new AbortController().signal },
   )
 
@@ -554,7 +645,7 @@ test('zcode_dispatch reports the cli/channel-policy conflict instead of a crypti
   const tool = ctx.tools.definitions.find((entry) => entry.name === ZCODE_DISPATCH_TOOL_NAME)
   const channels = ctx.tools.definitions.find((entry) => entry.name === ZCODE_CHANNELS_TOOL_NAME)
   await channels.execute(
-    { order: ['cli', 'cdp', 'manual'], enabled: { cdp: false, cli: true } },
+    { order: ['cli', 'cdp', 'manual', 'app-server'], enabled: { 'app-server': false, cdp: false, cli: true } },
     { signal: new AbortController().signal },
   )
 
@@ -564,6 +655,25 @@ test('zcode_dispatch reports the cli/channel-policy conflict instead of a crypti
       { agent: { id: 'a' }, signal: new AbortController().signal },
     ),
     /cliEnabled: false/,
+  )
+})
+
+test('zcode_dispatch reports the app-server/channel-policy conflict instead of a cryptic error', async () => {
+  const file = tempPolicyFile('dispatch-as-disabled')
+  const ctx = boot({ channelPolicyFile: file, appServerEnabled: false })
+  const tool = ctx.tools.definitions.find((entry) => entry.name === ZCODE_DISPATCH_TOOL_NAME)
+  const channels = ctx.tools.definitions.find((entry) => entry.name === ZCODE_CHANNELS_TOOL_NAME)
+  await channels.execute(
+    { order: ['app-server', 'cdp', 'cli', 'manual'], enabled: { 'app-server': true } },
+    { signal: new AbortController().signal },
+  )
+
+  await assert.rejects(
+    () => tool.execute(
+      { description: 'd', prompt: 'p' },
+      { agent: { id: 'a' }, signal: new AbortController().signal },
+    ),
+    /appServerEnabled: false/,
   )
 })
 
@@ -604,8 +714,12 @@ test('the plugin exports the channels route next to the existing ones', () => {
   assert.equal(mod.ASK_ROUTE, '/plugins/dsh-zcode-native/ask')
 })
 
-test('the channel ids are exactly cdp, cli and manual', () => {
-  assert.deepEqual([...CHANNEL_IDS], ['cdp', 'cli', 'manual'])
+test('the channel ids are exactly app-server, cdp, cli and manual', () => {
+  assert.deepEqual([...CHANNEL_IDS], ['app-server', 'cdp', 'cli', 'manual'])
+})
+
+test('the legacy channel ids are still cdp, cli and manual', () => {
+  assert.deepEqual([...LEGACY_CHANNEL_IDS], ['cdp', 'cli', 'manual'])
 })
 
 test('the harness copy of lib/channels.js is the same module under test', () => {
@@ -630,16 +744,16 @@ test('two concurrent POSTs do not lose an update', async () => {
   const route = channelsRouteOf(ctx)
 
   const [first, second] = await Promise.all([
-    call(route, { method: 'POST', json: { enabled: { cdp: false } } }),
-    call(route, { method: 'POST', json: { order: ['manual', 'cdp', 'cli'] } }),
+    call(route, { method: 'POST', json: { enabled: { cdp: true } } }),
+    call(route, { method: 'POST', json: { order: ['manual', 'cdp', 'cli', 'app-server'] } }),
   ])
   assert.equal(first.status, 200)
   assert.equal(second.status, 200)
 
-  // BOTH changes must be on disk: cdp disabled AND the new order.
+  // BOTH changes must be on disk: cdp enabled AND the new order.
   const onDisk = JSON.parse(readFileSync(file, 'utf8'))
-  assert.equal(onDisk.enabled.cdp, false, 'the disable must not be lost')
-  assert.deepEqual(onDisk.order, ['manual', 'cdp', 'cli'], 'the reorder must not be lost')
+  assert.equal(onDisk.enabled.cdp, true, 'the enable must not be lost')
+  assert.deepEqual(onDisk.order, ['manual', 'cdp', 'cli', 'app-server'], 'the reorder must not be lost')
 })
 
 test('a write failure answers 500 and leaves the served policy unchanged', async () => {
@@ -651,15 +765,15 @@ test('a write failure answers 500 and leaves the served policy unchanged', async
   const ctx = boot({ channelPolicyFile: file })
   const route = channelsRouteOf(ctx)
 
-  const res = await call(route, { method: 'POST', json: { enabled: { cdp: false } } })
+  const res = await call(route, { method: 'POST', json: { enabled: { cdp: true } } })
   assert.equal(res.status, 500, 'a failed write must not answer success')
   assert.match(JSON.parse(res.body).error, /cannot persist channel policy/)
 
   // The in-memory policy must still be the old one (a failed write must not
   // half-apply), and the served view must agree.
   const after = JSON.parse((await call(route, { method: 'GET' })).body)
-  assert.deepEqual(after.enabled, { cdp: true, cli: true, manual: true })
-  assert.equal(after.selected, 'cdp')
+  assert.deepEqual(after.enabled, { 'app-server': true, cdp: false, cli: true, manual: true })
+  assert.equal(after.selected, 'app-server')
 })
 
 test('the persisted file holds only order and enabled — never the derived selection', async () => {
@@ -668,7 +782,7 @@ test('the persisted file holds only order and enabled — never the derived sele
   const file = tempPolicyFile('derived')
   const ctx = boot({ channelPolicyFile: file })
   const route = channelsRouteOf(ctx)
-  await call(route, { method: 'POST', json: { order: ['manual', 'cdp', 'cli'], enabled: { cdp: false } } })
+  await call(route, { method: 'POST', json: { order: ['manual', 'cdp', 'cli', 'app-server'], enabled: { cdp: true } } })
 
   const onDisk = JSON.parse(readFileSync(file, 'utf8'))
   assert.deepEqual(Object.keys(onDisk).sort(), ['enabled', 'order'])
@@ -683,7 +797,7 @@ test('the policy path comes from the plugin config, never from the request', asy
 
   const res = await call(route, {
     method: 'POST',
-    json: { enabled: { cdp: false }, file: '/tmp/evil.json', path: '/tmp/evil.json' },
+    json: { enabled: { cdp: true }, file: '/tmp/evil.json', path: '/tmp/evil.json' },
   })
   // Unknown fields are refused outright.
   assert.equal(res.status, 400)

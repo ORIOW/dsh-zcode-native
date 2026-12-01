@@ -111,16 +111,22 @@ dsh plugin --profile web add "github:ORIOW/dsh-zcode-native#v0.3.0"
 | `cliEntry` | string | `''` | `zcode.cjs` 的绝对路径；留空按安装位置自动找 |
 | `cliTimeoutMs` | number | `600000` | 一次 CLI 派活的超时（毫秒） |
 | `cliSessionId` | string | `''` | 显式指定复用的 ZCode 会话 id（界面里可复制）。留空则按派活工作目录自动认领该目录最新的一条会话 |
-| `channelPolicyFile` | string | `''` | 通道策略文件路径；留空则用 `~/.dsh/dsh-zcode-native/channel-policy.json`（见「三通道选择器」） |
+| `channelPolicyFile` | string | `''` | 通道策略文件路径；留空则用 `~/.dsh/dsh-zcode-native/channel-policy.json`（见「通道选择器」） |
+| `appServerEnabled` | boolean | `true` | 注册 app-server 后端（provider `zcode-app-server` + 工具 `subagent_zcode_appserver`）；`false` 就退回没有常驻后端的形态 |
+| `appServerEntry` | string | `''` | `zcode.cjs` 的绝对路径；留空按安装位置自动找（与 `cliEntry` 共用同一套发现逻辑） |
+| `appServerNode` | string | `''` | 跑 app-server 的 Node 可执行文件；留空则自动挑一个带 `node:sqlite` 的 Node |
+| `summaryBackstopMs` | number | `120000` | 超时后请 ZCode 总结并暂停，再等多久还拿不到总结就强停并重发（毫秒） |
 
 ## 能力清单
 
-宿主里共六个工具：`subagent_zcode`（CDP 派活）、`subagent_zcode_cli`（无头 CLI
-派活）、`zcode_launch`（找并启动 ZCode 的调试端口）、`zcode_dispatch_checklist`
-（前两条都够不到时的人工清单）、`zcode_dispatch`（**按通道策略派活的默认入口**）、
+宿主里共七个工具：`subagent_zcode`（CDP 派活）、`subagent_zcode_cli`（无头 CLI
+派活）、`subagent_zcode_appserver`（**常驻 app-server 后端派活**）、`zcode_launch`
+（找并启动 ZCode 的调试端口）、`zcode_dispatch_checklist`
+（前几条都够不到时的人工清单）、`zcode_dispatch`（**按通道策略派活的默认入口**）、
 `zcode_channels`（会话侧读写通道策略）。下面逐项说明。
 
-> `cliEnabled: false` 时 CLI 后端连同它的工具一起去掉，剩五个。
+> `cliEnabled: false` 时 CLI 后端连同它的工具一起去掉；`appServerEnabled: false`
+> 时 app-server 后端连同它的工具一起去掉。
 
 ### HTTP 接口（host 半身，仅 loopback，响应带 `cache-control: no-store`）
 
@@ -131,14 +137,17 @@ dsh plugin --profile web add "github:ORIOW/dsh-zcode-native#v0.3.0"
 - **`GET /plugins/dsh-zcode-native/channels`**：读通道策略，返回
   `{ at, order, enabled, selected }`（`selected` 是当前生效的通道 id 或 `null`）。
 - **`POST /plugins/dsh-zcode-native/channels`**：改通道策略。请求体
-  `{ order?: string[], enabled?: { cdp?, cli?, manual? } }`，校验通过后写盘并返回
-  新策略；`order` 不是三通道 id 的全排列、`enabled` 的值不是 boolean、或出现
-  未知字段都返回 **400**。详见「三通道选择器」。
+  `{ order?: string[], enabled?: { 'app-server'?, cdp?, cli?, manual? } }`，校验通过后
+  写盘并返回新策略；`order` 不是四通道 id 的全排列、`enabled` 的值不是 boolean、
+  或出现未知字段都返回 **400**。详见「通道选择器」。
 - **`POST /plugins/dsh-zcode-native/ask`**：派活。请求体 `{"prompt": "..."}`
   （上限 64 KiB），把 prompt 送进 ZCode 的输入框并取回答案，返回
   `{ status: 'ok'|'timeout'|'error', answer?/partialText?, elapsedMs, error? }`。
   多个请求在插件内部排队串行执行（ZCode 只有一个输入框）；ZCode 正在生成时
   返回 `busy`，不会抢占。
+  body 里带 `"backend": "app-server"` 走常驻后端（此时 `cwd` 必须是**绝对路径**，
+  它就是 ZCode 会话的工作目录）；带 `"backend": "cli"` 走一次性无头 CLI；
+  缺省或 `"cdp"` 与旧行为逐字节一致。
 
 ### DSH 工具 `subagent_zcode`
 
@@ -162,21 +171,21 @@ composer 只属于当前可见的那一个。插件在发送前记下标题栏�
 但它无法推断「你想问哪个项目」。切走之后插件也不会去点 `停止生成`：那时那个
 按钮属于你在另一个会话里的活儿。
 
-### 两条后端：`subagent_zcode` 与 `subagent_zcode_cli`
+### 三条后端：`subagent_zcode`、`subagent_zcode_cli` 与 `subagent_zcode_appserver`
 
 ZCode 3.17.2+ 的打包版（macOS 与 Windows 3.18.0，均实测）不再接受 `--remote-debugging-port`
-（`app.asar` 里唯一开 CDP 的语句在 `!isPackaged` 分支），所以插件同时提供第二条通道：
-驱动 ZCode 自带的无头 CLI。
+（`app.asar` 里唯一开 CDP 的语句在 `!isPackaged` 分支），所以插件同时提供另外两条通道：
+驱动 ZCode 自带的无头 CLI，以及驱动 ZCode 自带的**常驻 JSON-RPC 后端**。
 
-| | `subagent_zcode`（CDP） | `subagent_zcode_cli`（CLI） |
-| --- | --- | --- |
-| 需要 ZCode 窗口 | 是 | 否 |
-| 需要调试端口 | 是（3.17.2 拿不到） | 否 |
-| 工作目录 | ZCode 当前打开的项目 | 工具走父代理工作目录，`/ask` 要自己给 `cwd`（自动带 `--cwd`） |
-| 会话 | 复用 ZCode 的 composer，可看到对话历史 | 每次新建 CLI 会话，无历史 |
-| 并发 | 串行（一张 composer） | 串行（共享 `~/.zcode/cli/db`） |
-| 前提 | ZCode 停在目标会话 | 该 ZCode 安装已 `zcode login` 过 |
-| 鉴权 | 与桌面版一致 | 用 CLI 自己的登录态与模型选择 |
+| | `subagent_zcode`（CDP） | `subagent_zcode_cli`（CLI） | `subagent_zcode_appserver` |
+| --- | --- | --- | --- |
+| 需要 ZCode 窗口 | 是 | 否 | 否 |
+| 需要调试端口 | 是（3.17.2 拿不到） | 否 | 否 |
+| 工作目录 | ZCode 当前打开的项目 | 工具走父代理工作目录，`/ask` 要自己给 `cwd`（自动带 `--cwd`） | 同 CLI：`cwd` = 会话工作目录（**必填且绝对路径**） |
+| 会话 | 复用 ZCode 的 composer，可看到对话历史 | 每次新建 CLI 会话，无历史 | **每个工作区一条持久会话**，跨重启复用 |
+| 并发 | 串行（一张 composer） | 串行（共享 `~/.zcode/cli/db`） | 插件级单例后端，多工作区共享一个进程 |
+| 前提 | ZCode 停在目标会话 | 该 ZCode 安装已 `zcode login` 过 | 同 CLI |
+| 鉴权 | 与桌面版一致 | 用 CLI 自己的登录态与模型选择 | 同 CLI |
 
 CLI 后端的行为边界，都是实测出来的：
 
@@ -194,6 +203,71 @@ CLI 后端的行为边界，都是实测出来的：
 
 完整说明（入口、配置项、失败码、实跑命令）见
 [docs/zcode-native/CLI.md](docs/zcode-native/CLI.md)。
+
+### app-server 后端：常驻、复会话、有真取消
+
+`subagent_zcode_appserver` 驱动的是 ZCode 自带的**常驻 JSON-RPC 后端**：
+
+```
+node <ZCode>/resources/glm/zcode.cjs app-server --stdio
+```
+
+它是行分隔 JSON 的 JSON-RPC（**没有 `jsonrpc` 字段**），插件侧的实现是 `lib/app-server.js`
+（零依赖 ESM）。相比前两条通道，它多三样东西：
+
+- **会话持久化**：每个工作区一条 ZCode 会话，映射写在
+  `~/.dsh/dsh-zcode-native/app-server-sessions.json`（**原子写**：temp + rename）。
+  插件重启后读映射 + `session/list` 验存活再 `session/resume`；用户在 GUI 里删了那条
+  会话，就自动新建一条。第二次派活是**同一条对话的下一个回合**。
+- **事件流式回传**：`session/event` 推送 `turn.started` / `turn.completed` /
+  `turn.failed`，答案在 `turn.completed` 的 `response` 里。
+- **真取消**：`session/stop` 停掉正在跑的回合。
+
+**三级超时**（用户裁定：超时不硬停，先让 ZCode 自己总结）：
+
+| 级别 | 触发 | 行为 | 结果 |
+| --- | --- | --- | --- |
+| 一级 | 回合正常结束 | `turn.completed`（兜底：`session/read` 的 `projection.status`） | `{status:'ok', text}` |
+| 二级 | 到了 `askTimeoutMs`（默认 600s）仍在跑 | 排队「请总结当前进度并暂停执行」，等当前回合自然结束后它 drain 成新回合 | `{status:'timeout-summary', summary}` |
+| 三级 | 排队后再等 `summaryBackstopMs`（默认 120s）仍卡死 | `session/stop` 强停 → **重发**总结 prompt（stop 会丢弃排队输入） | `{status:'timeout-summary', summary, hardStopped:true}` |
+
+实测结论（2026-12-01，ZCode 4.0.0.10870）：
+
+- **drain 成立**：排队的输入在回合自然结束后 drain 成一条持久 USER 消息，
+  总结由**后续的 `turn.completed`** 带回（drain 之后**不会**有第二个 `turn.started`）。
+- **`session/send` 在回合运行中会被拒绝**（`-32010 A prompt is already running`），
+  不是排队。真正的排队通道是 `v4/command` + `type:"sendText"` +
+  `payload.requestedDelivery:"queue"`。
+- 后端启动约 10s，spawn 之后用 `session/list` **活体握手**；不做静态版本门
+  （CLI 内部版本线与 GUI 版本不一一对应，静态门会误判）。
+- 后端与环境变量：注入 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` +
+  `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` + `ZCODE_APP_VERSION` 三件套
+  （缺 personal 表会让账号模型报「Provider Registry 中不存在 Model」）。
+
+**交互策略**：会话以 `mode:"yolo"` 创建（工具执行自动批准，无头安全）。收到意外的
+`interaction/requestPermission` / `interaction/requestUserInput`（例如 resume 了 GUI 里
+非 yolo 的旧会话）→ **自动拒绝**并让回合以明确错误结束，原始请求记日志。
+**绝不挂死等待**——无头端等不到人。
+
+`POST /plugins/dsh-zcode-native/ask` 带 `"backend": "app-server"` 即走这条通道；
+`cwd` **必填**且必须是绝对路径（它就是会话的工作目录，也是持久映射的键）。
+
+完整说明（协议事实、实测记录、失败码）见
+[docs/zcode-native/APP-SERVER-CHANNEL.md](docs/zcode-native/APP-SERVER-CHANNEL.md)。
+
+#### 归属披露
+
+app-server 通道的**思路、协议事实与传输层设计**参考自公开开源项目
+**[`william0wang/zcode-acp`](https://github.com/william0wang/zcode-acp)**（Apache-2.0）——
+线格式、方法名、事件类型等协议事实核对该项目的 `docs/PROTOCOL.md`，传输形状参考其
+`src/backend/jsonrpc-child.ts`，拉起方式参考其 `src/backend/resolve.ts`。
+
+**本仓库不复制它的代码**：app-server 后端是**零依赖重写**（纯 ESM，自己实现的行分隔
+JSON-RPC 传输、id 分配、请求-响应复用表与通知分发），没有采用该项目的
+`@agentclientprotocol/sdk`、TypeScript、vitest 或任何构建链。Apache-2.0 允许这样做，
+但许可要求保留归属声明——所以这里与
+[docs/zcode-native/APP-SERVER-CHANNEL.md](docs/zcode-native/APP-SERVER-CHANNEL.md)
+顶部的 Attribution 节都写明来源。
 
 #### CLI 用哪个模型：模型由会话决定，会话由工作目录认领
 
@@ -234,16 +308,17 @@ CLI 只认**会话记录里的模型选择**（`session_entry` 里那条 `runtim
 - **插件的 `subagent_zcode_cli` 不受影响**：spawn 时已从入口路径推导该环境变量并传进去（见上文「不写你的
   全局配置」），无需全局变量。
 
-#### 三通道实测记录（ZCode 升级后复验）
+#### 四通道实测记录（ZCode 升级后复验）
 
-ZCode 会静默自更新，通道结论不跨版本延续；每次 ZCode 升级后对三条通道各验一次，记录如下：
+ZCode 会静默自更新，通道结论不跨版本延续；每次 ZCode 升级后对四条通道各验一次，记录如下：
 
-| ZCode 版本 | 日期 | CDP（`subagent_zcode`） | CLI（`subagent_zcode_cli`） | checklist（`zcode_dispatch_checklist`） |
-| --- | --- | --- | --- | --- |
-| 3.17.1 | 2026-11（macOS 实测） | ✅ 可用（唯一有 CDP 的版本线） | ✅ | ✅（选择器以此校准） |
-| 3.18.0 | 2026-11-12（Windows） | ❌ 拒绝开关、进程直接退出 | ✅ | ✅ |
-| 3.18.2 | 2026-11-17（Windows） | ❌ 仍拒绝（stderr 与 3.18.0 逐字节相同） | ✅（15.3s） | ✅（UI 标志物在场） |
-| 4.0.0.10870 | 2026-11-26（Windows） | ❌ 仍拒绝（argv 解析阶段） | ✅（256s，含 429 退避） | ✅（asar 静态核对 6/6 标志物） |
+| ZCode 版本 | 日期 | CDP（`subagent_zcode`） | CLI（`subagent_zcode_cli`） | app-server（`subagent_zcode_appserver`） | checklist（`zcode_dispatch_checklist`） |
+| --- | --- | --- | --- | --- | --- |
+| 3.17.1 | 2026-11（macOS 实测） | ✅ 可用（唯一有 CDP 的版本线） | ✅ | 未测 | ✅（选择器以此校准） |
+| 3.18.0 | 2026-11-12（Windows） | ❌ 拒绝开关、进程直接退出 | ✅ | 未测 | ✅ |
+| 3.18.2 | 2026-11-17（Windows） | ❌ 仍拒绝（stderr 与 3.18.0 逐字节相同） | ✅（15.3s） | 未测 | ✅（UI 标志物在场） |
+| 4.0.0.10870 | 2026-11-26（Windows） | ❌ 仍拒绝（argv 解析阶段） | ✅（256s，含 429 退避） | 未测 | ✅（asar 静态核对 6/6 标志物） |
+| 4.0.0.10870 | 2026-12-01（Windows） | ❌ 仍拒绝 | ✅ | ✅ 可用（~10s 启动，握手 `session/list` 通；drain 语义实测成立，见上） | ✅ |
 
 4.0.0 复验（2026-11-26）的注记：
 
@@ -313,10 +388,16 @@ macOS 读 `Info.plist`、Linux 跑 `--version`；读不到按未知处理，照�
 
 ### 侧边栏通道选择器
 
-DSH 界面右侧边栏（Subagents / Tasks 旁）出现「ZCode」tab，里面是**三通道选择器**
-而不是旧的状态看板：CDP / CLI / 手动派单三行，每行一个启用开关，拖动行可以重排
-优先级（序号 1/2/3 随重排更新，拖到哪一行就落在那一行的位置）。底部一行显示当前
-生效的通道与客户端可达性。可在「插件 → 已安装 → dsh-zcode-native」页里关掉。
+DSH 界面右侧边栏（Subagents / Tasks 旁）出现「ZCode」tab，里面是**通道选择器**
+而不是旧的状态看板：App Server / CDP / CLI / 手动派单四行，每行一个启用开关，拖动行
+可以重排优先级（序号 1/2/3/4 随重排更新，拖到哪一行就落在那一行的位置）。底部一行
+显示当前生效的通道与客户端可达性。可在「插件 → 已安装 → dsh-zcode-native」页里关掉。
+
+**新装默认**：`app-server` 排第一且启用，CDP 排**最后**且**默认禁用**（3.17.2+ 拿不到
+调试端口，留着默认开启只会误导）。
+**存量策略不动**：已有策略文件（三通道形态）会自动迁移——`app-server` **追加到 order
+末尾**并默认启用，既有顺序与开关（包括仍开着 CDP）一律保持原样，拖位与开关交给用户
+自己在选择器里做。
 
 开关与重排都是**乐观更新 → POST /channels**：界面立刻变，写请求串行排队；POST
 失败**回滚到服务端读回来的状态**（服务端才是权威），并显示原因（「保存失败，已
@@ -326,18 +407,18 @@ DSH 界面右侧边栏（Subagents / Tasks 旁）出现「ZCode」tab，里面�
 CLI」「把手动派单排第一」。完整说明见
 [docs/zcode-native/CHANNELS.md](docs/zcode-native/CHANNELS.md)。
 
-### 三通道选择器
+### 通道选择器
 
-通道策略 = `{ order: ['cdp','cli','manual'], enabled: { cdp, cli, manual } }`：
-`order` 是三通道 id 的全排列（索引 0 = 最高优先级），`selected` = `order` 里第一条
+通道策略 = `{ order: ['app-server','cli','manual','cdp'], enabled: { … } }`：
+`order` 是四通道 id 的全排列（索引 0 = 最高优先级），`selected` = `order` 里第一条
 被启用的通道，一条都没启用就是 `null`。策略落在
 `~/.dsh/dsh-zcode-native/channel-policy.json`（不入库），网页与会话改的是同一份。
 
 新增两个工具：
 
 - **`zcode_dispatch`**：**默认**派发入口。按策略选中优先级最高且被启用的通道：
-  `cdp`/`cli` 起对应 provider 的子代理，`manual` 直接回人工清单，一条都没启用
-  就回 `kind:'no-channel'` 让 agent 去问用户开哪条（**不替用户挑**）。既有四个工具
+  `app-server`/`cdp`/`cli` 起对应 provider 的子代理，`manual` 直接回人工清单，一条都没
+  启用就回 `kind:'no-channel'` 让 agent 去问用户开哪条（**不替用户挑**）。既有五个工具
   保留为「就用这条通道」的显式 override。
 - **`zcode_channels`**：会话侧读写策略。不传参 = 读当前；传 `order`/`enabled` =
   校验 + 合并 + 写盘 + 返回新策略。
@@ -383,7 +464,7 @@ CLI」「把手动派单排第一」。完整说明见
 - 所有 HTTP 路由只接受 loopback 来源（`127.0.0.0/8`、`::1`），其余 403。
 - `POST /channels` 能改「agent 能用哪条通道」，所以它和 `GET /channels` 一样
   只收 loopback；策略文件落在用户自己的 `~/.dsh/` 下，不进仓库，也不含任何
-  凭据（只有三个通道 id 与三个布尔值）。
+  凭据（只有四个通道 id 与四个布尔值）。
 
 ## 日志
 
@@ -409,7 +490,7 @@ CLI」「把手动派单排第一」。完整说明见
 - Windows 的启动路径已真机实测（3.18.0：拒绝开关、进程直接退出，见前置条件）；
   Linux 的启动路径未在本机验证（候选表与 `where` 回退是照惯例写的，单测覆盖，
   缺真机证据）。
-- ZCode 界面更新可能使 DOM 选择器失效（选择器按 3.17.1 实测校准，2026-11-26 已静态核对 4.0.0 打包内仍在场，见「三通道实测记录」）。
+- ZCode 界面更新可能使 DOM 选择器失效（选择器按 3.17.1 实测校准，2026-11-26 已静态核对 4.0.0 打包内仍在场，见「四通道实测记录」）。
 - 终端裸跑 CLI 有独立坑（不影响插件路径）：TUI 是 SEA 资产、系统 node 拉不起来；裸 `-p` 因 3.18.0 打包布局
   找不到内置 provider 配置，须设 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` 指向真实文件（见「两条后端」节末的
   裸跑说明）。

@@ -21,6 +21,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
+  appServerStub,
   askRouteOf,
   askStub,
   boot,
@@ -131,7 +132,7 @@ test('/channels registers exactly ONE exact route for both methods', () => {
 
 test('M4: provider is registered as "zcode" and carries the config through', () => {
   const ctx = boot({ debugPort: 9222, cacheMs: 15000, askTimeoutMs: 12345 })
-  assert.equal(ctx.subagents.providers.length, 2, 'CDP backend and CLI backend')
+  assert.equal(ctx.subagents.providers.length, 3, 'CDP backend, CLI backend and app-server backend')
   const provider = ctx.subagents.providers.find((entry) => entry.name === 'zcode')
   assert.equal(provider.name, 'zcode')
   assert.equal(provider.prepareContinuable, undefined, '有 prepareContinuable 宿主会当 local 后端')
@@ -143,7 +144,7 @@ test('M4: provider is registered as "zcode" and carries the config through', () 
 
 test('M4: subagent_zcode is registered with a self-contained prompt contract', () => {
   const ctx = boot()
-  assert.equal(ctx.tools.definitions.length, 6, 'the four original tools plus zcode_dispatch and zcode_channels')
+  assert.equal(ctx.tools.definitions.length, 7, 'the four original tools plus zcode_dispatch, zcode_channels and the app-server tool')
   const tool = ctx.tools.definitions.find((entry) => entry.name === 'subagent_zcode')
   assert.equal(tool.name, 'subagent_zcode')
   assert.deepEqual(Object.keys(tool.parameters).sort(), ['description', 'prompt'])
@@ -235,10 +236,19 @@ test('cli backend: a second provider and a second delegation tool are registered
 
 test('cli backend: cliEnabled false removes the provider and its tool, leaving M4 untouched', () => {
   const ctx = boot({ cliEnabled: false })
-  assert.deepEqual(ctx.subagents.providers.map((entry) => entry.name), ['zcode'])
+  assert.deepEqual(ctx.subagents.providers.map((entry) => entry.name), ['zcode', 'zcode-app-server'])
   assert.deepEqual(
     ctx.tools.definitions.map((entry) => entry.name).sort(),
-    ['subagent_zcode', 'zcode_channels', 'zcode_dispatch', 'zcode_dispatch_checklist', 'zcode_launch'],
+    ['subagent_zcode', 'subagent_zcode_appserver', 'zcode_channels', 'zcode_dispatch', 'zcode_dispatch_checklist', 'zcode_launch'],
+  )
+})
+
+test('app-server backend: appServerEnabled false removes the provider and its tool', () => {
+  const ctx = boot({ appServerEnabled: false })
+  assert.deepEqual(ctx.subagents.providers.map((entry) => entry.name), ['zcode', 'zcode-cli'])
+  assert.deepEqual(
+    ctx.tools.definitions.map((entry) => entry.name).sort(),
+    ['subagent_zcode', 'subagent_zcode_cli', 'zcode_channels', 'zcode_dispatch', 'zcode_dispatch_checklist', 'zcode_launch'],
   )
 })
 
@@ -382,7 +392,7 @@ test('ask route: an unknown backend is a 400 and touches neither backend', async
   for (const backend of ['nope', '', null, 'CDP', 1]) {
     const res = await call(route, { method: 'POST', json: { prompt: 'p', backend } })
     assert.equal(res.status, 400, `backend=${JSON.stringify(backend)} must be refused`)
-    assert.deepEqual(JSON.parse(res.body), { error: 'backend must be "cdp" or "cli"' })
+    assert.deepEqual(JSON.parse(res.body), { error: 'backend must be "cdp", "cli" or "app-server"' })
   }
 
   assert.equal(askStub.calls.length, 0, 'an invalid backend must not reach cdp')
@@ -479,4 +489,117 @@ test('ask route: a client that hangs up aborts the cli run instead of holding th
   release()
   await pending
   assert.equal(ended, true)
+})
+
+// ---- app-server 后端：/ask 分支 -------------------------------------------
+
+test('ask route: the app-server backend answers with the structured result', async () => {
+  const ctx = boot()
+  const route = askRouteOf(ctx)
+  resetBackends()
+
+  const res = await call(route, {
+    method: 'POST',
+    json: { prompt: 'Reply with exactly one line: DSH-AS-OK', backend: 'app-server', cwd: process.cwd() },
+  })
+  assert.equal(res.status, 200)
+  const body = JSON.parse(res.body)
+  assert.equal(body.status, 'ok')
+  assert.equal(body.text, 'fake app-server answer')
+  assert.equal(body.backend, 'app-server')
+})
+
+test('ask route: the app-server backend runs where the caller says', async () => {
+  const ctx = boot()
+  const route = askRouteOf(ctx)
+  resetBackends()
+  const workdir = mkdtempSync(join(tmpdir(), 'zn-as-cwd-'))
+  try {
+    const res = await call(route, { method: 'POST', json: { prompt: 'p', backend: 'app-server', cwd: workdir } })
+    assert.equal(res.status, 200)
+    // workspacePath = cwd：会话是 per-workspace 的。
+    assert.equal(appServerStub.calls[0].options.workspacePath, workdir)
+    assert.equal(appServerStub.calls[0].options.prompt, 'p')
+  } finally {
+    rmSync(workdir, { recursive: true, force: true })
+  }
+})
+
+test('ask route: the app-server backend requires an absolute cwd', async () => {
+  // cwd 是会话的工作目录，也是持久映射的键。缺了就回落到宿主进程的 cwd
+  // （桌面版的 launch-root，一个空目录）——每次都绑到同一个没意义的目录上，
+  // 还共用一条会话。所以这里**必填**。
+  const ctx = boot()
+  const route = askRouteOf(ctx)
+  resetBackends()
+
+  for (const cwd of [undefined, '', 'relative/path']) {
+    const res = await call(route, { method: 'POST', json: { prompt: 'p', backend: 'app-server', cwd } })
+    assert.equal(res.status, 400, `cwd=${JSON.stringify(cwd)} must be refused`)
+    assert.match(JSON.parse(res.body).error, /cwd must be an absolute path/)
+  }
+  assert.equal(appServerStub.calls.length, 0, 'a missing cwd must not reach the backend')
+})
+
+test('ask route: the app-server backend reports a timeout summary as it is', async () => {
+  const ctx = boot()
+  const route = askRouteOf(ctx)
+  resetBackends()
+  appServerStub.state.next = {
+    status: 'timeout-summary',
+    text: 'the summary',
+    summary: 'the summary',
+    hardStopped: false,
+    sessionId: 'sess-1',
+    elapsedMs: 1234,
+  }
+
+  const res = await call(route, {
+    method: 'POST',
+    json: { prompt: 'p', backend: 'app-server', cwd: process.cwd() },
+  })
+  assert.equal(res.status, 200)
+  const body = JSON.parse(res.body)
+  assert.equal(body.status, 'timeout-summary')
+  assert.equal(body.summary, 'the summary')
+  assert.equal(body.hardStopped, false)
+  assert.equal(body.backend, 'app-server')
+})
+
+test('ask route: an app-server cwd that is not an absolute existing directory is a 400', async () => {
+  const ctx = boot()
+  const route = askRouteOf(ctx)
+  resetBackends()
+  const workdir = mkdtempSync(join(tmpdir(), 'zn-as-cwd-bad-'))
+  const file = join(workdir, 'a-file')
+  writeFileSync(file, 'x')
+  try {
+    for (const [cwd, reason] of [
+      ['relative/path', 'cwd must be an absolute path'],
+      ['', 'cwd must be an absolute path'],
+      [join(workdir, 'missing'), `cwd does not exist: ${join(workdir, 'missing')}`],
+      [file, `cwd is not a directory: ${file}`],
+    ]) {
+      const res = await call(route, { method: 'POST', json: { prompt: 'p', backend: 'app-server', cwd } })
+      assert.equal(res.status, 400, `cwd=${cwd} must be refused`)
+      // 路径里有反斜杠，用 includes 而不是正则（转义太容易写错）。
+      assert.equal(JSON.parse(res.body).error.includes(reason), true, `reason must mention: ${reason}`)
+    }
+    assert.equal(appServerStub.calls.length, 0, 'a rejected cwd must not reach the backend')
+  } finally {
+    rmSync(workdir, { recursive: true, force: true })
+  }
+})
+
+test('ask route: appServerEnabled false reports the backend as off', async () => {
+  const ctx = boot({ appServerEnabled: false })
+  const route = askRouteOf(ctx)
+  resetBackends()
+
+  const res = await call(route, { method: 'POST', json: { prompt: 'p', backend: 'app-server' } })
+  assert.equal(res.status, 200)
+  const body = JSON.parse(res.body)
+  assert.equal(body.status, 'error')
+  assert.match(body.error, /app-server-disabled/)
+  assert.equal(appServerStub.calls.length, 0)
 })

@@ -66,7 +66,7 @@ writeFileSync(
 )
 
 writeFileSync(join(ROOT, 'package.json'), JSON.stringify({ name: 'zn-host-test', type: 'module', private: true }))
-for (const f of ['index.js', 'status.js', 'cdp.js', 'ask.js', 'provider.js', 'launch.js', 'cli.js', 'checklist.js', 'checklist.md', 'sessions.js', 'channels.js']) {
+for (const f of ['index.js', 'status.js', 'cdp.js', 'ask.js', 'provider.js', 'launch.js', 'cli.js', 'app-server.js', 'checklist.js', 'checklist.md', 'sessions.js', 'channels.js']) {
   copyFileSync(join(SRC, f), join(ROOT, 'lib', f))
 }
 
@@ -74,7 +74,7 @@ for (const f of ['index.js', 'status.js', 'cdp.js', 'ask.js', 'provider.js', 'la
 // `node <zcode.cjs>` 子进程（lib/cli.js）。两者都不属于单元测试。真实实现原样
 // 留在 *-impl.js，同名入口换成一个记账的壳：路由本身（index.js）、provider 接线
 // 仍然是真源码，壳只让「选了哪个后端、传了什么参数、回了什么响应体」可观测。
-for (const leaf of ['ask', 'cli']) {
+for (const leaf of ['ask', 'cli', 'app-server']) {
   copyFileSync(join(ROOT, 'lib', `${leaf}.js`), join(ROOT, 'lib', `${leaf}-impl.js`))
 }
 writeFileSync(join(ROOT, 'lib', 'ask.js'), `export * from './ask-impl.js'
@@ -93,11 +93,21 @@ export function runCliPrompt(config, prompt, deps) {
   if (state.next instanceof Error) return Promise.reject(state.next)
   return Promise.resolve(state.next ?? { status: 'ok', text: 'fake cli answer', exitCode: 0, elapsedMs: 1 })
 }`)
+// app-server 后端同样不该在路由测试里真的拉起 ZCode：壳只记账。
+writeFileSync(join(ROOT, 'lib', 'app-server.js'), `export * from './app-server-impl.js'
+export const calls = []
+export const state = { next: null }
+export function runAppServerPrompt(options) {
+  calls.push({ options })
+  if (state.next instanceof Error) return Promise.reject(state.next)
+  return Promise.resolve(state.next ?? { status: 'ok', text: 'fake app-server answer', sessionId: 'sess-fake', elapsedMs: 1 })
+}`)
 
 export const mod = await import(pathToFileURL(join(ROOT, 'lib', 'index.js')).href)
 // The very same module instances index.js was just wired against.
 export const askStub = await import(pathToFileURL(join(ROOT, 'lib', 'ask.js')).href)
 export const cliStub = await import(pathToFileURL(join(ROOT, 'lib', 'cli.js')).href)
+export const appServerStub = await import(pathToFileURL(join(ROOT, 'lib', 'app-server.js')).href)
 export const policyModule = await import(pathToFileURL(join(ROOT, 'lib', 'channels.js')).href)
 
 after(() => rmSync(ROOT, { recursive: true, force: true }))
@@ -212,6 +222,8 @@ export function resetBackends() {
   askStub.state.next = null
   cliStub.calls.length = 0
   cliStub.state.next = null
+  appServerStub.calls.length = 0
+  appServerStub.state.next = null
 }
 
 /**

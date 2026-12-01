@@ -17,18 +17,23 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   CHANNEL_PROVIDERS,
+  ZCODE_APP_SERVER_PROVIDER_NAME,
+  ZCODE_APP_SERVER_TOOL_NAME,
   ZCODE_CLI_PROVIDER_NAME,
   ZCODE_CLI_TOOL_NAME,
   ZCODE_PROVIDER_NAME,
   ZCODE_TOOL_NAME,
   NO_START_CAPABILITIES,
+  ZcodeAppServerSubagentProvider,
   ZcodeCliSubagentProvider,
   ZcodeSubagentProvider,
   promptText,
+  toAppServerResult,
   toCliResult,
   toResult,
 } from '../lib/provider.js'
 import { CliError } from '../lib/cli.js'
+import { AppServerError } from '../lib/app-server.js'
 
 const PROMPT = [{ type: 'text', text: '在 README.md 第一行写标题' }]
 
@@ -424,13 +429,14 @@ test('cli provider: no session for the directory means no --resume, not an error
 // 它挑完通道之后**映射到哪个 provider** 这一层——映射表住在 provider.js，
 // 所以它属于这个文件的职责范围。
 
-test('the channel -> provider map points at the two registered backends', () => {
+test('the channel -> provider map points at the three registered backends', () => {
+  assert.equal(CHANNEL_PROVIDERS['app-server'], ZCODE_APP_SERVER_PROVIDER_NAME)
   assert.equal(CHANNEL_PROVIDERS.cdp, ZCODE_PROVIDER_NAME)
   assert.equal(CHANNEL_PROVIDERS.cli, ZCODE_CLI_PROVIDER_NAME)
   // 'manual' 故意**不在**表里：手动派单不起子代理，它直接回一份清单。
   // 把它映射到某个 provider 会让人以为「派给 ZCode 了」，其实没有。
   assert.equal(CHANNEL_PROVIDERS.manual, undefined)
-  assert.deepEqual(Object.keys(CHANNEL_PROVIDERS).sort(), ['cdp', 'cli'])
+  assert.deepEqual(Object.keys(CHANNEL_PROVIDERS).sort(), ['app-server', 'cdp', 'cli'])
 })
 
 test('the map is frozen so a plugin cannot repoint a channel at another backend', () => {
@@ -441,9 +447,86 @@ test('each mapped channel resolves to a provider that can actually start', () =>
   for (const [channel, providerName] of Object.entries(CHANNEL_PROVIDERS)) {
     const provider = channel === 'cdp'
       ? new ZcodeSubagentProvider(providerName, { runAsk: async () => ({ status: 'ok', answer: 'ok' }) })
-      : new ZcodeCliSubagentProvider(providerName, { runCli: async () => ({ status: 'ok', text: 'ok' }) })
+      : channel === 'cli'
+        ? new ZcodeCliSubagentProvider(providerName, { runCli: async () => ({ status: 'ok', text: 'ok' }) })
+        : new ZcodeAppServerSubagentProvider(providerName, {
+          runAppServer: async () => ({ status: 'ok', text: 'ok' }),
+        })
     assert.equal(provider.name, providerName)
     assert.equal(typeof provider.start, 'function')
     assert.equal(provider.capabilities.depthLimit, false, `${channel} stays an external backend`)
   }
+})
+
+// ---- app-server 后端 -------------------------------------------------------
+
+test('the app-server provider is an external backend like the other two', () => {
+  const provider = new ZcodeAppServerSubagentProvider(ZCODE_APP_SERVER_PROVIDER_NAME, {})
+  assert.equal(provider.name, 'zcode-app-server')
+  assert.equal(provider.prepareContinuable, undefined)
+  assert.equal(provider.inheritsParentContext, false)
+  assert.equal(provider.capabilities.depthLimit, false)
+  assert.deepEqual(provider.capabilities, NO_START_CAPABILITIES)
+})
+
+test('the app-server provider resolves its answer into a completed result', async () => {
+  const provider = new ZcodeAppServerSubagentProvider(ZCODE_APP_SERVER_PROVIDER_NAME, {
+    runAppServer: async () => ({ status: 'ok', text: 'DSH-AS-OK' }),
+  })
+  const run = provider.start({ prompt: [{ type: 'text', text: 'ask' }] })
+  const result = await run.result
+  assert.equal(result.stopReason, 'completed')
+  assert.deepEqual(result.output, [{ type: 'text', text: 'DSH-AS-OK' }])
+})
+
+test('a timeout summary counts as a completed result, with the reason as diagnostic', () => {
+  const graceful = toAppServerResult({ status: 'timeout-summary', summary: 'the summary', hardStopped: false }, 600000)
+  assert.equal(graceful.stopReason, 'completed')
+  assert.deepEqual(graceful.output, [{ type: 'text', text: 'the summary' }])
+  assert.match(graceful.diagnostic, /summarise and pause/)
+
+  const hard = toAppServerResult({ status: 'timeout-summary', summary: 'the summary', hardStopped: true }, 600000)
+  assert.equal(hard.stopReason, 'completed')
+  assert.match(hard.diagnostic, /stopped and the summary was re-requested/)
+})
+
+test('an empty summary is an error, not a silent success', () => {
+  const result = toAppServerResult({ status: 'timeout-summary', summary: '   ' }, 600000)
+  assert.equal(result.stopReason, 'error')
+  assert.deepEqual(result.output, [])
+})
+
+test('an aborted app-server dispatch is reported as aborted', () => {
+  const result = toAppServerResult({ status: 'aborted' }, 600000)
+  assert.equal(result.stopReason, 'aborted')
+  assert.deepEqual(result.output, [])
+})
+
+test('an empty app-server answer is an error, not a silent success', () => {
+  const result = toAppServerResult({ status: 'ok', text: '  ' }, 600000)
+  assert.equal(result.stopReason, 'error')
+  assert.match(result.diagnostic, /no text/)
+})
+
+test('the app-server provider refuses an empty prompt', async () => {
+  const provider = new ZcodeAppServerSubagentProvider(ZCODE_APP_SERVER_PROVIDER_NAME, {
+    runAppServer: async () => ({ status: 'ok', text: 'never' }),
+  })
+  const run = provider.start({ prompt: [] })
+  const result = await run.result
+  assert.equal(result.stopReason, 'error')
+  assert.match(result.diagnostic, /empty/)
+})
+
+test('the app-server provider surfaces a backend failure with its code', async () => {
+  const provider = new ZcodeAppServerSubagentProvider(ZCODE_APP_SERVER_PROVIDER_NAME, {
+    runAppServer: async () => {
+      throw new AppServerError('app-server-unavailable', 'zcode app-server: no zcode.cjs')
+    },
+  })
+  const run = provider.start({ prompt: [{ type: 'text', text: 'ask' }] })
+  const result = await run.result
+  assert.equal(result.stopReason, 'error')
+  assert.match(result.diagnostic, /app-server-unavailable/)
+  assert.match(result.diagnostic, /zcode_dispatch_checklist/, 'an unreachable backend must point at the checklist')
 })

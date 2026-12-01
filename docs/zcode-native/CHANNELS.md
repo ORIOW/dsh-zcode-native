@@ -1,17 +1,21 @@
-# 三通道选择器：CDP / CLI / 手动派单
+# 通道选择器：App Server / CDP / CLI / 手动派单
 
-插件的侧边栏面板从「ZCode 看板」（账号、套餐、余额、客户端状态）改成了**三通道
+插件的侧边栏面板从「ZCode 看板」（账号、套餐、余额、客户端状态）改成了**通道
 选择器**：哪几条通道允许 agent 用、哪条优先，都由用户决定，而且**网页与会话都能改**。
 
 起因很直接：CDP 通道在 ZCode 3.17.2 之后长期被拒（本机 4.0.0.10870 在 argv 解析
-阶段就拒绝 `--remote-debugging-port`，见 README「三通道实测记录」），于是看板展示的
+阶段就拒绝 `--remote-debugging-port`，见 README「四通道实测记录」），于是看板展示的
 那些信息对「agent 到底能不能干活」没有帮助。面板改成选择器，是因为剩下的问题不是
-「ZCode 状态如何」，而是「**该让 agent 走哪条路**」。
+→「ZCode 状态如何」，而是「**该让 agent 走哪条路**」。
 
-## 三条通道
+2026-12-01 加了第四条通道 `app-server`（常驻 JSON-RPC 后端）——见
+[APP-SERVER-CHANNEL.md](APP-SERVER-CHANNEL.md)。
+
+## 四条通道
 
 | 通道 id | 显示名 | agent 工具 | provider 名 | HTTP 路由 |
 | --- | --- | --- | --- | --- |
+| `app-server` | App Server | `subagent_zcode_appserver` | `zcode-app-server` | `POST /ask` `backend=app-server` |
 | `cdp` | CDP | `subagent_zcode` | `zcode` | `POST /ask` `backend=cdp`（缺省） |
 | `cli` | CLI | `subagent_zcode_cli` | `zcode-cli` | `POST /ask` `backend=cli` |
 | `manual` | 手动派单 | `zcode_dispatch_checklist` | （无 provider） | — |
@@ -22,16 +26,29 @@
 
 ```js
 {
-  order:   ['cdp', 'cli', 'manual'],   // 优先级：索引 0 = 最高
-  enabled: { cdp: true, cli: true, manual: true },
+  order:   ['app-server', 'cli', 'manual', 'cdp'],   // 优先级：索引 0 = 最高
+  enabled: { 'app-server': true, cdp: false, cli: true, manual: true },
 }
 ```
 
-- `order` 是三条通道 id 的**全排列**（每条恰好出现一次）。
+- `order` 是四条通道 id 的**全排列**（每条恰好出现一次）。
 - `selected` = `order` 里第一条 `enabled[id] === true` 的 id；一条都没启用就是
   `null`（没有可用通道）。
-- 默认（首次运行、没有策略文件）：`order = ['cdp','cli','manual']`、三条全启用。
-  这是**中性默认**，不预设任何机器特定状态。
+- 默认（首次运行、没有策略文件）：`order = ['app-server','cli','manual','cdp']`，
+  `app-server`/`cli`/`manual` 启用，**`cdp` 默认禁用**（它排在最后）。
+  CDP 在 3.17.2+ 的打包版上直接被拒，默认开启只会让人以为这条通道能用；代码保留
+  （P4 正式退役）。
+
+## 存量策略的迁移
+
+已有策略文件（三通道形态）在插件启动时会被**迁移**：
+
+- `app-server` **追加到 `order` 末尾**——用户现行的「manual 排首位」保持原样，
+  拖位与开关交给用户自己在选择器里做；
+- `app-server` 默认**启用**；
+- 既有通道的 `enabled` 一律不动（包括仍开着 CDP）。
+
+迁移只在内存里生效（不自动写盘），用户下次改策略时写回的就是四通道形态。
 
 ## 持久化
 
@@ -47,9 +64,10 @@ git；目录不存在会自动建）。插件 `apply` 时读一次进内存，**
 
 `GET /plugins/dsh-zcode-native/channels` → `{ at, order, enabled, selected }`
 
-`POST /plugins/dsh-zcode-native/channels`，body `{ order?: string[], enabled?: { cdp?, cli?, manual? } }`：
+`POST /plugins/dsh-zcode-native/channels`，body
+`{ order?: string[], enabled?: { 'app-server'?, cdp?, cli?, manual? } }`：
 
-- `order` 必须是三通道 id 的全排列，否则 **400**；
+- `order` 必须是四通道 id 的全排列，否则 **400**；
 - `enabled` 的值必须是 boolean，否则 **400**；
 - 只给一侧时，**未给的一侧合并现有值**；
 - 未知字段（如把 `enabled` 拼成 `enable`）**也 400**，不静默忽略；
@@ -66,10 +84,15 @@ git；目录不存在会自动建）。插件 `apply` 时读一次进内存，**
 
 | `selected` | 结果 |
 | --- | --- |
+| `app-server` | 起 `zcode-app-server` provider 的子代理 → `{ kind:'activation', channel:'app-server', subagentId }` |
 | `cdp` | 起 `zcode` provider 的子代理 → `{ kind:'activation', channel:'cdp', subagentId }` |
 | `cli` | 起 `zcode-cli` provider 的子代理 → `{ kind:'activation', channel:'cli', subagentId }` |
 | `manual` | 直接回人工清单 → `{ kind:'checklist', channel:'manual', guide }` |
 | `null` | **不替用户挑一条** → `{ kind:'no-channel', channel:null, error:'no channel is enabled' }` |
+
+策略选中的通道但对应后端被配置关掉时（`appServerEnabled: false` /
+`cliEnabled: false`），工具**报错说清是哪两处配置打架**，而不是抛一个看不懂的
+`UNKNOWN_PROVIDER`。
 
 ### `zcode_channels`（会话侧读写策略）
 
@@ -77,15 +100,16 @@ git；目录不存在会自动建）。插件 `apply` 时读一次进内存，**
 校验 + 合并 + 写盘 + 返回新策略。**与 `POST /channels` 共用同一套校验/合并逻辑**
 （在 `lib/channels.js`），所以「网页改的」与「会话改的」永远是同一份策略。
 
-既有四个工具 `subagent_zcode` / `subagent_zcode_cli` / `zcode_launch` /
-`zcode_dispatch_checklist` 语义不变，它们是「就用这条通道」的显式 override。
+既有五个工具 `subagent_zcode` / `subagent_zcode_cli` /
+`subagent_zcode_appserver` / `zcode_launch` / `zcode_dispatch_checklist` 语义不变，
+它们是「就用这条通道」的显式 override。
 
 ## UI 行为
 
 侧边栏 tab（id `zcode-native`，标题「ZCode」）里的面板：
 
-- 三行，按 `order` 渲染，每行从左到右：**拖拽 grip（`⋮⋮`）→ 优先级序号
-  （1/2/3，随重排更新）→ 通道名 + 一句话说明 → 启用/禁用开关**；
+- 四行，按 `order` 渲染，每行从左到右：**拖拽 grip（`⋮⋮`）→ 优先级序号
+  （1/2/3/4，随重排更新）→ 通道名 + 一句话说明 → 启用/禁用开关**；
 - 开关是真正的 `<button aria-pressed>`，可见文案「已启用」/「已禁用」（不用颜色
   单独承载状态）；
 - 行可**拖放重排**（HTML5 drag 事件）：拖到哪一行就落在**那一行的位置**
@@ -111,10 +135,11 @@ git；目录不存在会自动建）。插件 `apply` 时读一次进内存，**
 
 ## 兼容与不做什么
 
-- 既有 4 个工具与 `POST /ask` 的语义**不变**（`backend` 仍是显式 `cdp`/`cli`）。
+- 既有 5 个工具与 `POST /ask` 的语义**不变**（`backend` 仍是显式 `cdp`/`cli`，
+  新增 `app-server`）。
 - **不改** CDP / CLI 的派发机制（`lib/ask.js`、`lib/cli.js` 内部）。
 - **不新增**任何依赖（host 只用 node 内建 + 现有 `@deepseek-ai/*`）。
 - `channel-policy.json` **不入库**。
 - client 半身仍是**合法经典脚本**（无 import/export），否则整个 web 起不来。
-- 拿到一份 `order` 不合法的策略时，界面退回默认顺序并照常显示三行（而不是变成
+- 拿到一份 `order` 不合法的策略时，界面退回默认顺序并照常显示四行（而不是变成
   空白），用户改一次就能把服务端状态纠正回来。
