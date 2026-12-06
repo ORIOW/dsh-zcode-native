@@ -566,6 +566,47 @@ test('ask route: the app-server backend reports a timeout summary as it is', asy
   assert.equal(body.backend, 'app-server')
 })
 
+test('ask route: the app-server backend accepts a per-request model pin', async () => {
+  const ctx = boot()
+  const route = askRouteOf(ctx)
+  resetBackends()
+
+  const res = await call(route, {
+    method: 'POST',
+    json: {
+      prompt: 'p',
+      backend: 'app-server',
+      cwd: process.cwd(),
+      model: 'zai-standard-api/GLM-4.7-Flash',
+      reasoningLevel: 'disabled',
+    },
+  })
+  assert.equal(res.status, 200)
+  const options = appServerStub.calls[0].options
+  // per-request 的钉选原样传给派活内核（override > Config pin）。
+  assert.deepEqual(options.modelOverride, {
+    providerId: 'zai-standard-api',
+    modelId: 'GLM-4.7-Flash',
+    reasoningLevel: 'disabled',
+  })
+})
+
+test('ask route: a malformed model pin is a 400', async () => {
+  const ctx = boot()
+  const route = askRouteOf(ctx)
+  resetBackends()
+
+  for (const model of ['no-slash', '/model', 'provider/']) {
+    const res = await call(route, {
+      method: 'POST',
+      json: { prompt: 'p', backend: 'app-server', cwd: process.cwd(), model },
+    })
+    assert.equal(res.status, 400, `model=${JSON.stringify(model)} must be refused`)
+    assert.match(JSON.parse(res.body).error, /providerId\/modelId/)
+  }
+  assert.equal(appServerStub.calls.length, 0, 'a malformed pin must not reach the backend')
+})
+
 test('ask route: an app-server cwd that is not an absolute existing directory is a 400', async () => {
   const ctx = boot()
   const route = askRouteOf(ctx)

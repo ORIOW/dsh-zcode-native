@@ -116,6 +116,8 @@ dsh plugin --profile web add "github:ORIOW/dsh-zcode-native#v0.5.6"
 | `appServerEntry` | string | `''` | `zcode.cjs` 的绝对路径；留空按安装位置自动找（与 `cliEntry` 共用同一套发现逻辑） |
 | `appServerNode` | string | `''` | 跑 app-server 的 Node 可执行文件；留空则自动挑一个带 `node:sqlite` 的 Node |
 | `summaryBackstopMs` | number | `120000` | 超时后请 ZCode 总结并暂停，再等多久还拿不到总结就强停并重发（毫秒） |
+| `appServerModel` | string | `''` | 钉选 app-server 会话用的模型，格式 `providerId/modelId`（分隔符是首个 `/`）。留空 = 不钉选 |
+| `appServerReasoningLevel` | string | `''` | 钉选模型的 `options.reasoningLevel`。只对声明了 reasoning levels 的模型填；非 level-bearing 模型填了会被 ZCode 拒绝 |
 
 ## 能力清单
 
@@ -243,6 +245,18 @@ node <ZCode>/resources/glm/zcode.cjs app-server --stdio
 - 后端与环境变量：注入 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` +
   `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` + `ZCODE_APP_VERSION` 三件套
   （缺 personal 表会让账号模型报「Provider Registry 中不存在 Model」）。
+
+**模型钉选**：`session/setModel` 可以把会话的模型钉成指定的那个（`appServerModel`
+配置，或 `POST /ask` 的 `body.model`——per-request 的优先级更高）。钉选发生在
+create/resume 之后、发送之前；**钉不上就报错**（`app-model-pin-failed`，带 ZCode
+原文），不会静默换回默认模型。
+
+> 实测（2026-12-06，ZCode 4.0.0）：**只能钉会话 `available` 列表里的模型。**
+> 本机 app-server 会话的 available 只有 `zai-standard-api` 一族，所以
+> `account:zai-start-plan/*` 钉不上（原文 `Provider Registry 中不存在 Model`）——
+> GUI 里能看到 start-plan 模型，是 registry 推送差异，**建议向上游反映**。
+> 不过钉选仍然很关键：默认的 `zai-standard-api/GLM-5.4` 按量付费、本机没额度，
+> 钉到 `zai-standard-api/GLM-4.7-Flash` 就能正常跑。
 
 **交互策略**：会话以 `mode:"yolo"` 创建（工具执行自动批准，无头安全）。收到意外的
 `interaction/requestPermission` / `interaction/requestUserInput`（例如 resume 了 GUI 里

@@ -356,6 +356,215 @@ B) v4/command -> {"status":"accepted","result":{"type":"inputAccepted","delivery
 | 四通道顺序 `[app-server, cli, manual, cdp]` | 顺序由 `order` 决定；**新装默认** `[app-server, cli, manual, cdp]` 且 **cdp 默认禁用**；**存量策略**在末尾追加 `app-server`（启用），既有 order/enabled 一律不动 | §7A 第 3 条的「追加到末尾」裁定优先于「默认第一」的表述 |
 | 不做静态版本门 | 不做；spawn 后 `session/list` 活体握手，失败原因进 `/status` 与选择器 | §7A 第 7 条，照做 |
 
+## 7C. 模型钉选（`session/setModel`）——2026-12-06 实测与实现
+
+> 任务单 `dsh_tasks/2026-12-06-001.md`。结论先行：
+> **`session/setModel` 只能钉会话 `available` 列表里的模型；钉不到列表外的模型。**
+> start-plan 路线受阻（GUI 有、app-server 无 = registry 推送差异）。
+
+### 7C.1 钉选模型（`providerId/modelId`）
+
+**配置项**（`lib/index.js` 的 `Config`）：
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `appServerModel` | `''` | 钉选用的模型，格式 `providerId/modelId`（分隔符是**首个** `/`，因为 providerId 里可以带冒号）。留空 = 不钉选 |
+| `appServerReasoningLevel` | `''` | `options.reasoningLevel`。**只对声明了 reasoning levels 的模型填**；非 level-bearing 模型带了 options 会被后端拒 |
+
+**per-request override**：`POST /ask` 的 body 可以带 `model`（同格式）+ `reasoningLevel`。
+优先级 = **per-request override > Config 钉选 > 不钉**。
+
+**参数形状**（实测严格）：
+
+```js
+{
+  sessionId,
+  model: {
+    providerId, modelId,
+    ...(level ? { options: { reasoningLevel: level } } : {}),   // 只在配了 level 时才带
+  },
+  persistAsWorkspaceLastUsed: false,   // 恒定 false
+}
+```
+
+- **`persistAsWorkspaceLastUsed` 恒 `false`** 是设计决定，不是 bug：插件的钉选是
+  **它自己**的事，不该顺手改用户在 GUI 里看到的「工作区上次用的模型」。
+- **`options` 只在配了 level 时才带**：level-bearing 模型缺 `options.reasoningLevel`
+  会 hard-fail；非 level-bearing 模型带了 `options` 会被拒。
+- 时机：**create/resume 之后、subscribe/send 之前**——不改变回合状态机。
+- **create 与 resume 两条路径都钉**：resume 出来的会话 current model 可能是上次遗留的。
+- **钉选失败 = 明确报错 `app-model-pin-failed`（带 zcode 原文），不回退默认模型。**
+  用户显式钉了一个模型，结果被静默丢掉、换回按量付费的默认 GLM-5.4——那正好
+  违背钉选的目的。失败时**不发起 send**。
+- 配置里的钉选写错了 → 派活时报 `app-model-pin-invalid`（不静默忽略）；
+  但 **per-request override 优先**：请求自带合法钉选时，那条写错的配置用不上，
+  不该把这次派活一起搞挂（它仍然出现在 `/status` 的 `pinError` 里）。
+
+### 7C.2 第 0 步：模型 id 的来源
+
+**个人 provider 表（`~/.zcode/v2/provider_config.json`）里没有 start-plan。**
+它只有 `zai-standard-api`（`providerOrder: ["zai-standard-api"]`），
+grep `start-plan` / `start_plan` / `account:` **零命中**。
+
+start-plan 模型在**账号 registry** 里，落在三处：
+
+| 来源 | 内容 |
+| --- | --- |
+| 内置 provider 表（`C:\Program Files\ZCode\resources\config\provider\zcode-builtin.json` 与 `~/.zcode/v2/runtime/provider/.../zcode-builtin.json`） | `providerConfigRules.providerRules` 里有 10 条 `zhipu-account` 规则，其中 `account:zai-start-plan`（`accountType:zai`、`mode:start-plan`）、`account:bigmodel-start-plan`；`modelConfigRules.builtinProviderModelRules` 里 `account:zai-start-plan` 挂着 GLM-5.4 / GLM-5.3-Flash / GLM-5.2 / GLM-5-Turbo（`enabled:true`） |
+| CLI 会话库（`~/.zcode/cli/db/db.sqlite` 的 `session_entry`） | 实际用过的记录：`account:zai-start-plan/GLM-5.4`（level=high）、`account:zai-start-plan/GLM-5.3-Flash`（level=low/high/max）、`account:bigmodel-start-plan/GLM-5.3-Flash` |
+| 账号 registry（后端运行时） | **只有 `zai-standard-api`** —— 见 §7C.3 |
+
+**结论：模型 id 确定为 `account:zai-start-plan/GLM-5.4`（level-bearing，levels 见过 high/max）。**
+对照模型（available 内）= `zai-standard-api/GLM-4.7-Flash`（level-bearing，
+levels 是 **disabled/enabled**，不是 low/high/max——钉它要带 `disabled`）。
+
+### 7C.3 第 1 步：活体探针结论 —— **setModel 不能钉 available 外的模型**
+
+探针：`.dsh/probe-setmodel.mjs`（输出 `.dsh/probe-setmodel-20261206.out`）
+与 `.dsh/probe-setmodel-variants.mjs`（输出 `.dsh/probe-setmodel-variants-20261206.out`）。
+
+**会话的 available 列表只有一条**：
+
+```
+current  -> {"providerId":"zai-standard-api","modelId":"GLM-5.4","options":{"reasoningLevel":"max"}}
+available count -> 1
+   available: {"providerId":"zai-standard-api","modelId":"GLM-5.4","levels":["low","high","max"],"defaultLevel":"max"}
+has start-plan in available? -> false
+```
+
+**对照钉（available 内）成功**：
+
+```
+setModel -> {"sessionId":"sess_45b69e6e-…","model":{"providerId":"zai-standard-api","modelId":"GLM-4.7-Flash",
+             "options":{"reasoningLevel":"disabled"}},"persistAsWorkspaceLastUsed":false}
+setModel error -> null
+current after control pin -> {"providerId":"zai-standard-api","modelId":"GLM-4.7-Flash","options":{"reasoningLevel":"disabled"}}
+```
+
+**目标钉（available 外）失败**，原文：
+
+```
+{"error":{"code":-32603,
+  "data":{"name":"Error","stack":"Error: Provider Registry 中不存在 Model: [object Object]\n    at Object.setModel (…\\zcode.cjs:15064:20527)"},
+  "message":"Provider Registry 中不存在 Model: [object Object]"},"id":7}
+```
+
+**钉不上之后 current model 没有被破坏**（仍是 GLM-4.7-Flash）。
+
+**把能想到的拼法都试了一遍，结论一致**（11 个候选，见 variants 探针输出）：
+
+| 候选 | 结果 |
+| --- | --- |
+| `account:zai-start-plan/GLM-5.4` | ❌ `-32603 Provider Registry 中不存在 Model` |
+| `account:zai-start-plan/glm-5.4`（小写 id） | ❌ 同上 |
+| `account:zai-start-plan/GLM-5.3-Flash` | ❌ 同上 |
+| `account:zai-start-plan/GLM-5.2` | ❌ 同上 |
+| `account:zai-start-plan/GLM-5-Turbo` | ❌ 同上 |
+| `account:bigmodel-start-plan/GLM-5.4` | ❌ 同上 |
+| `account:zai-individual-coding-plan/GLM-5.3` | ❌ 同上 |
+| `account:zai-team-coding-plan/GLM-5.3` | ❌ 同上 |
+| `builtin:zai-start-plan/GLM-5.4`（config 方言） | ❌ 同上 |
+| `account:zai-start-plan/GLM-5.4` **不带 options** | ❌ 同上 |
+| `zai-standard-api/GLM-5.4`（对照） | ✅ 成功 |
+| `zai-standard-api/GLM-4.7-Flash`（对照） | ✅ 成功 |
+
+**结论：不是 id 拼法、不是 options、不是方言的问题——是后端会话的 Provider Registry
+里**根本没有 `account:*` 这一族**。**该会话的 registry 只有 `zai-standard-api`
+（个人 API key 那一族）。
+
+**这不是本插件能修的**：内置表里明明有这些模型（§7C.2），但会话的 registry
+没把它们放进来。GUI 的模型选择器能看到 start-plan，说明 GUI 走的是**桌面宿主**
+那条 provider 推送路径，而 app-server 会话走的是「个人 provider 表 + 内置表」的
+合并结果。**建议向上游反映这个 registry 推送差异。**
+
+**对本插件的实际影响（好消息）**：钉选功能对 **available 内**的模型完全可用，
+而这恰好解了本账号的额度问题——默认模型 `zai-standard-api/GLM-5.4` 按量付费、
+本机没额度，而 `zai-standard-api/GLM-4.7-Flash` 有额度。所以钉选**不是可有可无**的
+功能：它是「这条通道在本机能不能真跑起来」的关键。
+
+### 7C.5 12-01 遗留：晚排队的 drain 时机（2026-12-06 补测）
+
+12-01 的 code-review 留了一个开放问题：**drain 与「原任务的完成事件」的先后**。
+B1 的修复依赖「总结的完成事件在 drain 之后」这个前提；如果 drain 先于原任务的
+完成事件，谓词就会把原答案当成总结交出去。
+
+探针 `.dsh/probe-drain-order.mjs`（输出 `.dsh/probe-drain-order-20261206.out`）：
+一个 300 项的长回合，**第 150 秒**（回合较晚）才排队总结，然后一直听到回合结束后
+再等 180 秒：
+
+```
+[ 26.5s] turn.started      {"turnNumber":0,"input":"Count from 1 to 300…"}
+[176.5s] turn.steerQueued  {"inputId":"dsh-drain-order-…","pendingInputId":"queue_…"}
+[176.6s] queue ack -> {"status":"accepted","result":{"type":"inputAccepted","delivery":"queue"}}
+[212.6s] turn.completed    我已经完成了从1到300的所有数字及其简短事实描述。…
+
+== the full lifecycle order ==
+  26.5s turn.started
+  176.5s turn.steerQueued
+  212.6s turn.completed
+  turn.completed count -> 1
+```
+
+**结论：晚排队的输入被**静默吞掉**了**——排队被接受（ack 说 `delivery:"queue"`），
+`turn.steerQueued` 也发了，但**回合结束后既没有 `turn.steerDrained`，也没有第二个
+`turn.completed`**：那个排队的总结请求就这么消失了。
+
+对照 12-01 的实测（`.dsh/drain-spike2.log`）：排队在**第 10 秒**（回合早期），
+`turn.steerDrained` 正常发生，总结由后续的 `turn.completed` 带回。
+
+| 排队时机 | drain | 总结 |
+| --- | --- | --- |
+| 回合早期（12-01，10s） | ✅ 发生 | ✅ 带回 |
+| 回合较晚（12-06，150s） | ❌ **被吞** | ❌ 没有 |
+
+**对实现的影响（好消息）**：
+
+1. **B1 的谓词是安全的**：没有 drain 时谓词永远不成立 → 二级等不到 → **落到三级**
+   （强停 + 重发总结），用户照样拿到总结；**绝不会**把原答案当总结交出去。
+   这正是三级阶梯设计的用意。
+2. 但「晚排队会静默失效」这件事必须写进文档：**二级路径不是可靠的**，
+   真正兜底的是三级。用户如果经常遇到超时，看到的是 `hardStopped: true` 的结果，
+   而那正是「排队被吞了」的信号。
+
+### 7C.6 三级阶梯的活体验收（2026-12-06）
+
+探针 `.dsh/probe-ladder.mjs`（输出 `.dsh/probe-ladder-20261206.out`）：真实实现 +
+真实后端，`askTimeoutMs=25s`、`summaryBackstopMs=15s`，逼出二级与三级。
+
+```
+[26.9s] turn.started
+[52.0s] turn.steerQueued     ← 二级：排队总结（被接受）
+[73.2s] outcome -> {"status":"timeout-summary","hardStopped":true,
+                     "summary":"我会为您完成这个任务。让我先创建一个待办事项来跟踪进度。"}
+
+== the lifecycle order ==
+  26.9s turn.started
+  52.0s turn.steerQueued
+  turn.completed count -> 1
+```
+
+**结论**：
+
+1. 二级排队**照常发出**（`turn.steerQueued`），但那一次排队又被**吞了**
+   （没有 drain、没有第二个 `turn.completed`）；
+2. 于是三级接管：`session/stop` + **重发**总结 → 拿到一个回合完成事件 →
+   返回 `{status:'timeout-summary', hardStopped:true, summary:<文本>}`。
+3. **三级确实兜住了**：用户拿到的是一段文字，而不是一个空结果或一个挂死的请求。
+
+**但三级的「总结」质量有保留**：强停会丢掉那一回合的上下文，重发的
+「请总结当前进度并暂停执行」到达时模型已经不知道「当前进度」是什么了——
+实测拿回来的是「我会为您完成这个任务。让我先创建一个待办事项来跟踪进度。」
+（模型的**开场白**，不是进度总结）。对照 12-01 的 drain 路径（上下文完整），
+同一句提示拿回来的是货真价实的「## 当前进度总结 ✅ 已完成任务：…」。
+**所以 `hardStopped: true` 的结果要当成「尽力而为的收尾」，不是真正的总结。**
+
+### 7C.7 额度现状（2026-12-06/07 活体）
+
+| 模型 | 结果 |
+| --- | --- |
+| `zai-standard-api/GLM-5.4`（默认，reasoningLevel=max） | ❌ `Insufficient balance or no resource package. Please recharge.`（12-06 lead 探针） |
+| `zai-standard-api/GLM-4.7-Flash`（reasoningLevel=disabled） | ✅ `DSH-AS-OK`（`resultType:"success"`，duration 22.1s） |
+
 ## 8. 风险 / 待确认
 
 1. **app-server 的最低 ZCode 版本**：4.0.0 已确认可用；3.x（我们曾跑 3.17.x/3.18.x）
