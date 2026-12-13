@@ -399,7 +399,7 @@ async function mountSelector(sandboxOptions) {
   render(pane.component)
   await settle()
   // The policy arrives over fetch -> setState -> re-render: read the tree now.
-  return { tree: latest(), requests, render }
+  return { tree: latest(), requests, render, latest }
 }
 
 test('the sidebar panel renders the four channels in the policy order', async () => {
@@ -417,6 +417,36 @@ test('the sidebar panel renders the four channels in the policy order', async ()
   // 顺序跟着策略走（这里策略把 cli 排到了第一）。
   const names = rows.map((row) => textOf(collect(row).find((n) => n.props?.className === 'zkn-chan-name')))
   assert.deepEqual(names, ['CLI', 'CDP', '手动派单', 'App Server'])
+})
+
+test('the refresh control is a word, and it shows the wait while a read is in flight', async () => {
+  const { tree, latest } = await mountSelector({
+    policy: {
+      at: '2026-11-30T00:00:00.000Z',
+      order: ['app-server', 'cli', 'manual', 'cdp'],
+      enabled: { 'app-server': true, cdp: true, cli: true, manual: true },
+      selected: 'app-server',
+    },
+  })
+
+  const refreshOf = (node) => collect(node).find((n) => n.props?.className === 'zkn-refresh')
+
+  const idle = refreshOf(tree)
+  assert.equal(idle.tag, 'button', 'the refresh control is a real button')
+  assert.equal(textOf(idle), '刷新', 'it reads as a word, not a drawn glyph')
+  assert.equal(idle.props.disabled, false, 'an idle control is clickable')
+
+  idle.props.onClick()
+  // setState 同步重渲染：请求还在飞时，界面就必须已经进入「刷新中」。
+  const busy = refreshOf(latest())
+  assert.equal(busy.props.disabled, true, 'a read in flight disables the control')
+  assert.equal(busy.props['aria-busy'], true, 'the busy state is announced')
+  assert.equal(textOf(busy), '刷新中…')
+
+  await settle()
+  const done = refreshOf(latest())
+  assert.equal(done.props.disabled, false, 'the control comes back when the read lands')
+  assert.equal(textOf(done), '刷新')
 })
 
 test('every channel row carries an enable/disable switch and a priority rank', async () => {
