@@ -28,3 +28,6 @@ channel-policy.json
 pastes/
 # Hallmark redesign working files (before/after stylesheets and lint records)
 .hallmark/
+
+# Release tarballs built by `npm pack --pack-destination dist`
+dist/
