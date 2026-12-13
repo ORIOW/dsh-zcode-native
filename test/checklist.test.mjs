@@ -22,6 +22,7 @@ test('checklist: 正文是技能原文，不是摘要', () => {
 
   // 这几条是踩过坑的判据，缺一条清单就失去意义。
   const markers = [
+    'zcode_channels',             // 派单前先查通道与优先级
     'app-region:drag',            // 48px 标题条的识别方式
     'class~="group/assistant-turn"', // 必须用 class~= 而不是 class*=
     'turns[before]',              // 取本轮答案，不是最后一个回合
@@ -31,6 +32,13 @@ test('checklist: 正文是技能原文，不是摘要', () => {
   ]
   for (const marker of markers) assert.ok(DISPATCH_CHECKLIST.includes(marker), `missing: ${marker}`)
   assert.ok(DISPATCH_CHECKLIST.length > 4000, '正文应完整（技能原文约 7.8KB）')
+
+  // 顺序也是要求：通道检查必须排在项目守卫之前，否则模型会先做 DOM 守卫再想起通道。
+  const channel = DISPATCH_CHECKLIST.indexOf('## 派单前先查通道')
+  const guard = DISPATCH_CHECKLIST.indexOf('## 第 0 步（强制）：DOM 项目守卫')
+  assert.ok(channel > 0, 'missing: 派单前先查通道 section')
+  assert.ok(guard > 0, 'missing: DOM 项目守卫 section')
+  assert.ok(channel < guard, '通道检查必须写在项目守卫之前')
 })
 
 test('checklist: 工具名与提示语稳定', () => {
