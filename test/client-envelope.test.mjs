@@ -110,6 +110,7 @@ test('apply (default pref) registers the tab; all three keys match TAB_ID', () =
   assert.equal(tabRegistrations.length, 1, 'sidebarRightTabs.register called once')
   assert.equal(tabRegistrations[0].id, TAB_ID)
   assert.equal(tabRegistrations[0].kind, 'zcode-native')
+  assert.equal(tabRegistrations[0].guide?.[0]?.id, TAB_ID, 'guide entries need an id on DSH 0.3.0-rc.2')
   assert.notEqual(tabRegistrations[0].kind, 'plan')
   assert.notEqual(tabRegistrations[0].kind, 'files')
 

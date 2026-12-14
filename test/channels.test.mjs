@@ -688,9 +688,13 @@ test('zcode_dispatch hands startActivation the host spec (external backend rules
   const spec = ctx.subagents.activations[0]
   assert.equal(spec.label, '读 README')
   assert.equal(spec.delivery, 'parent')
+  // 0.3.0 top-level shape plus the legacy nested request for 0.2.x hosts.
+  assert.deepEqual(spec.prompt, [{ type: 'text', text: '读 README.md 第一行' }])
+  assert.equal(spec.parent, parent)
   assert.deepEqual(spec.request.prompt, [{ type: 'text', text: '读 README.md 第一行' }])
   assert.equal(spec.request.parent, parent)
   for (const key of ['agentOptions', 'agentPreset', 'outputSchema', 'maxDepth']) {
+    assert.equal(spec[key], undefined, `${key} must not be forwarded to an external backend`)
     assert.equal(spec.request[key], undefined, `${key} must not be forwarded to an external backend`)
   }
 })

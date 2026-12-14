@@ -181,10 +181,15 @@ test('M4: execute hands startActivation the exact host spec', async () => {
   assert.equal(spec.provider, 'zcode')
   assert.equal(spec.label, '读 README')
   assert.equal(spec.delivery, 'parent')
+  // DSH 0.3.0-rc.2 reads prompt/parent from the top level; 0.2.x still reads
+  // spec.request. The plugin must send both shapes so either host can start it.
+  assert.deepEqual(spec.prompt, [{ type: 'text', text: '读 README.md 第一行' }])
+  assert.equal(spec.parent, parent)
   assert.deepEqual(spec.request.prompt, [{ type: 'text', text: '读 README.md 第一行' }])
   assert.equal(spec.request.parent, parent)
   // capabilities 全 false ⇒ 这些字段一个都不能出现，否则 assertCapabilities 抛。
   for (const key of ['agentOptions', 'agentPreset', 'outputSchema', 'maxDepth']) {
+    assert.equal(spec[key], undefined, `${key} must not be forwarded to an external backend`)
     assert.equal(spec.request[key], undefined, `${key} must not be forwarded to an external backend`)
   }
 })

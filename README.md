@@ -1,6 +1,6 @@
 # dsh-zcode-native
 
-把 [ZCode](https://z.ai) 桌面 app 变成 DSH（DeepSeek Harness）的**子代理后端 / 派活通道**：DSH 里的模型可以直接把一个完整任务派给 ZCode，等它做完并把答案取回来。实现方式是走 ZCode 的 CDP 调试端口读写界面 DOM，**不依赖 ZCode 的 CLI、stdio 或任何其他通道**——只要桌面上开着 ZCode 就能干活。
+把 [ZCode](https://z.ai) 变成 DSH（DeepSeek Harness）的**子代理后端 / 派活通道**：DSH 里的模型可以直接把一个完整任务派给 ZCode，等它做完并把答案取回来。插件提供四条通道——常驻 `app-server`、无头 `cli`、驱动桌面的 `cdp`，以及人工 `manual` 清单——按通道策略依次选用；CDP 只适用于仍开放调试端口的 ZCode 版本。
 
 ## 架构
 
@@ -21,6 +21,10 @@
 两个半身的通信只有一条路：client 通过同源 HTTP 读 host 暴露的路由，客户端代码永远不直连 CDP 或远程 API。
 
 ## 前置条件
+
+### 宿主兼容性
+
+已在 DSH Desktop `0.3.0-rc.2`（内嵌 dsh `0.3.0-rc.2` / Cordis `4.2.0` / React 19）逐项核对：`startActivation` 的 `prompt` / `parent` 已改为顶层字段，插件同时携带旧版 `spec.request` 以兼容 0.2.x；`sidebarRightTabs`、`plugins.bundle.config`、`webServer` 路由、provider/run handle 契约均未变化。ZCode 新版本有意关闭 CDP，不是插件 bug；app-server / CLI 因账号额度不足失败也属预期，请改用可用额度或人工清单。
 
 - DSH Desktop（宿主）；ZCode **3.17.1**（macOS 实测；Windows 用 `ZCode.exe`，见
   [docs/zcode-native/LAUNCH.md](docs/zcode-native/LAUNCH.md)）。
