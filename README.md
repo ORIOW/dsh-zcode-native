@@ -24,7 +24,7 @@
 
 ### 宿主兼容性
 
-已在 DeepSeek Harness app `0.3.0-rc.2`（内嵌 dsh `0.3.0-rc.2` / Cordis `4.2.0` / React 19）逐项核对：`startActivation` 的 `prompt` / `parent` 已改为顶层字段，插件同时携带旧版 `spec.request` 以兼容 0.2.x；`sidebarRightTabs`、`plugins.bundle.config`、`webServer` 路由、provider/run handle 契约均未变化。ZCode 新版本有意关闭 CDP，不是插件 bug；app-server / CLI 因账号额度不足失败也属预期，请改用可用额度或人工清单。
+已在 DeepSeek Harness app `0.3.0-rc.2`（内嵌 dsh `0.3.0-rc.2` / Cordis `4.2.0` / React 19）逐项核对：`startActivation` 的 `prompt` / `parent` 从 0.2.1-rc.2 起就是顶层字段（破坏性变更），插件额外携带嵌套 `spec.request` 只为兼容 0.2.1-rc.1 及更早宿主；`sidebarRightTabs`、`plugins.bundle.config`、`webServer` 路由、provider/run handle 契约均未变化。ZCode 新版本有意关闭 CDP，不是插件 bug；app-server / CLI 因账号额度不足失败也属预期，请改用可用额度或人工清单。
 
 - DeepSeek Harness app（宿主）；ZCode **3.17.1**（macOS 实测；Windows 用 `ZCode.exe`，见
   [docs/zcode-native/LAUNCH.md](docs/zcode-native/LAUNCH.md)）。

@@ -688,7 +688,8 @@ test('zcode_dispatch hands startActivation the host spec (external backend rules
   const spec = ctx.subagents.activations[0]
   assert.equal(spec.label, '读 README')
   assert.equal(spec.delivery, 'parent')
-  // 0.3.0 top-level shape plus the legacy nested request for 0.2.x hosts.
+  // Top-level shape (host contract since 0.2.1-rc.2) plus the legacy nested
+  // request for ≤0.2.1-rc.1 hosts.
   assert.deepEqual(spec.prompt, [{ type: 'text', text: '读 README.md 第一行' }])
   assert.equal(spec.parent, parent)
   assert.deepEqual(spec.request.prompt, [{ type: 'text', text: '读 README.md 第一行' }])

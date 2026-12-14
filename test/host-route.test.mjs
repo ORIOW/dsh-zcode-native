@@ -181,8 +181,8 @@ test('M4: execute hands startActivation the exact host spec', async () => {
   assert.equal(spec.provider, 'zcode')
   assert.equal(spec.label, '读 README')
   assert.equal(spec.delivery, 'parent')
-  // DSH 0.3.0-rc.2 reads prompt/parent from the top level; 0.2.x still reads
-  // spec.request. The plugin must send both shapes so either host can start it.
+  // The host reads prompt/parent from the top level (since 0.2.1-rc.2); the
+  // nested request is the legacy shape for ≤0.2.1-rc.1 hosts. Send both.
   assert.deepEqual(spec.prompt, [{ type: 'text', text: '读 README.md 第一行' }])
   assert.equal(spec.parent, parent)
   assert.deepEqual(spec.request.prompt, [{ type: 'text', text: '读 README.md 第一行' }])
@@ -263,14 +263,42 @@ test('cli backend: subagent_zcode_cli routes to the zcode-cli provider', async (
   assert.deepEqual(Object.keys(tool.parameters).sort(), ['description', 'prompt'])
   assert.match(tool.description, /no debug port/)
   assert.match(tool.description, /zcode login/)
+  const parent = { id: 'agent-2' }
   const value = await tool.execute(
     { description: '跑一遍测试', prompt: '在本仓库跑 node --test' },
-    { agent: { id: 'agent-2' }, signal: new AbortController().signal },
+    { agent: parent, signal: new AbortController().signal },
   )
   assert.deepEqual(value, { kind: 'activation', subagentId: 'zcode-test-child' })
   const spec = ctx.subagents.activations[0]
   assert.equal(spec.provider, 'zcode-cli')
+  assert.deepEqual(spec.prompt, [{ type: 'text', text: '在本仓库跑 node --test' }])
+  assert.equal(spec.parent, parent)
+  assert.deepEqual(spec.request.prompt, [{ type: 'text', text: '在本仓库跑 node --test' }])
+  assert.equal(spec.request.parent, parent)
   for (const key of ['agentOptions', 'agentPreset', 'outputSchema', 'maxDepth']) {
+    assert.equal(spec[key], undefined, `${key} must not be forwarded to an external backend`)
+    assert.equal(spec.request[key], undefined, `${key} must not be forwarded to an external backend`)
+  }
+})
+
+test('app-server backend: subagent_zcode_appserver hands startActivation the full spec', async () => {
+  const ctx = boot()
+  const tool = ctx.tools.definitions.find((entry) => entry.name === 'subagent_zcode_appserver')
+  assert.deepEqual(Object.keys(tool.parameters).sort(), ['description', 'prompt'])
+  const parent = { id: 'agent-3' }
+  const value = await tool.execute(
+    { description: '跑一遍测试', prompt: '在本仓库跑 node --test' },
+    { agent: parent, signal: new AbortController().signal },
+  )
+  assert.deepEqual(value, { kind: 'activation', subagentId: 'zcode-test-child' })
+  const spec = ctx.subagents.activations[0]
+  assert.equal(spec.provider, 'zcode-app-server')
+  assert.deepEqual(spec.prompt, [{ type: 'text', text: '在本仓库跑 node --test' }])
+  assert.equal(spec.parent, parent)
+  assert.deepEqual(spec.request.prompt, [{ type: 'text', text: '在本仓库跑 node --test' }])
+  assert.equal(spec.request.parent, parent)
+  for (const key of ['agentOptions', 'agentPreset', 'outputSchema', 'maxDepth']) {
+    assert.equal(spec[key], undefined, `${key} must not be forwarded to an external backend`)
     assert.equal(spec.request[key], undefined, `${key} must not be forwarded to an external backend`)
   }
 })
