@@ -2,7 +2,7 @@
 
 - 版本：v1（2026-10-25 18:05 +08:00）
 - 工作区：`<repo>`
-- 宿主：DSH Desktop **0.2.1-rc.2**，profile `web`，`DSH_HOME=$DSH_HOME`
+- 宿主：DeepSeek Harness app **0.2.1-rc.2**，profile `web`，`DSH_HOME=$DSH_HOME`
 - 目标客户端：ZCode `dev.zcode.app` **v3.16.3**（`/Applications/ZCode.app`），CDP 调试端口 9333
 - 依据材料：`$TMPDIR/zcode-dsh-handoff-20261025.md`（10-25 交接）、`zcode-assets-20261025/handoff-zcode-bridge-20261025.md`（10-25 桥接治理交接）、`zcode-assets-20261025/tmp/zcode-src/`（社区插件 19 文件副本）、本轮实测（见 §2）
 
@@ -27,7 +27,7 @@
 | # | 事实 | 取证方式 |
 |---|---|---|
 | 2.1 | 社区插件当前**在线**：`/plugins/dsh-zcode-connect/status` 返回完整 JSON（cdp/account/grant/capabilities/runs/notes/installed 八段），`/panel` 200 且 22387 字节 | `curl 127.0.0.1:43129` |
-| 2.2 | CDP 9333 可达，页面 `out/renderer/index.html`，`ZCode/3.16.3 Electron/41.0.3`；桥 9444 `healthz` = `{"ok":true,"inflight":0,"cdpPort":9333}`，监听在 DSH Desktop 进程树内 | `curl /json/version`、`/healthz`、`lsof` |
+| 2.2 | CDP 9333 可达，页面 `out/renderer/index.html`，`ZCode/3.16.3 Electron/41.0.3`；桥 9444 `healthz` = `{"ok":true,"inflight":0,"cdpPort":9333}`，监听在 DeepSeek Harness app 进程树内 | `curl /json/version`、`/healthz`、`lsof` |
 | 2.3 | 套餐：`zcode-v3-start-plan-1024`「ZCode 1024 Dev Day」**active**，`endsAt=1792976400` = **2026-10-26 09:00**；额度 GLM-5.3-Flash 300,000,000 + GLM-5.3 200,000,000 token | status JSON |
 | 2.4 | `balance` 端点固定 400 `{"code":3001,"msg":"parameter error"}`，`balancesSource=unavailable` ⇒ **余额只能从 client 侧读，不能查 API** | status JSON |
 | 2.5 | `capabilities.channels = []`（catalog 读到了 21 个 template，但"当前已加载通道"解析为空）；`installed` 三项全空 | status JSON |
@@ -101,7 +101,7 @@
 ## 4. 架构
 
 ```
-DSH Desktop (profile web)
+DeepSeek Harness app (profile web)
 └── dsh-zcode-native
     ├── host 半边  lib/index.js
     │   ├── ctx.subagents.registerProvider('zcode', provider)   ← R4
@@ -153,7 +153,7 @@ DSH Desktop (profile web)
 - **T1-3** `lib/index.js`：`export const name` / `export const inject = []` / `export const Config`（schemastery）/ `apply(ctx, config)`，用 **`console.log('[zcode-native] loaded')`** 打点（`ctx.logger.info` 不进 harness.log）。
 - **T1-4** `lib/client.js`：`ctx.slots.inject('settings.section', ...)` 注册一张空卡，`label` 用函数形式。
 - **T1-5** 挂载：`profiles/web/package.json` 加 `"dsh-zcode-native": "link:<工作区>"` + `dsh.profile.bundles` 追加；`pnpm install`（用 `$DSH_HOME/.desktop-bin/pnpm`）；**手动建** `profiles/web/node_modules/dsh-zcode-native` symlink；`cordis.patch.yml` 加 insert 块。
-- **T1-6** 重启 DSH Desktop，肉眼确认设置卡出现（这是 M0 唯一有效判据）。
+- **T1-6** 重启 DeepSeek Harness app，肉眼确认设置卡出现（这是 M0 唯一有效判据）。
 
 ### 6.3 T2 · 只读采集（M1/M2）
 

@@ -150,4 +150,4 @@ if (!hasBlock) {
   }
 }
 
-console.log(APPLY ? '\nAPPLIED. 重启 DSH Desktop 后验证设置卡。' : '\nDRY RUN complete. 加 --apply 真执行。')
+console.log(APPLY ? '\nAPPLIED. 重启 DeepSeek Harness app 后验证设置卡。' : '\nDRY RUN complete. 加 --apply 真执行。')

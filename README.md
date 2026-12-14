@@ -24,9 +24,9 @@
 
 ### 宿主兼容性
 
-已在 DSH Desktop `0.3.0-rc.2`（内嵌 dsh `0.3.0-rc.2` / Cordis `4.2.0` / React 19）逐项核对：`startActivation` 的 `prompt` / `parent` 已改为顶层字段，插件同时携带旧版 `spec.request` 以兼容 0.2.x；`sidebarRightTabs`、`plugins.bundle.config`、`webServer` 路由、provider/run handle 契约均未变化。ZCode 新版本有意关闭 CDP，不是插件 bug；app-server / CLI 因账号额度不足失败也属预期，请改用可用额度或人工清单。
+已在 DeepSeek Harness app `0.3.0-rc.2`（内嵌 dsh `0.3.0-rc.2` / Cordis `4.2.0` / React 19）逐项核对：`startActivation` 的 `prompt` / `parent` 已改为顶层字段，插件同时携带旧版 `spec.request` 以兼容 0.2.x；`sidebarRightTabs`、`plugins.bundle.config`、`webServer` 路由、provider/run handle 契约均未变化。ZCode 新版本有意关闭 CDP，不是插件 bug；app-server / CLI 因账号额度不足失败也属预期，请改用可用额度或人工清单。
 
-- DSH Desktop（宿主）；ZCode **3.17.1**（macOS 实测；Windows 用 `ZCode.exe`，见
+- DeepSeek Harness app（宿主）；ZCode **3.17.1**（macOS 实测；Windows 用 `ZCode.exe`，见
   [docs/zcode-native/LAUNCH.md](docs/zcode-native/LAUNCH.md)）。
 - ZCode 必须**带 CDP 调试端口**在跑。现在不用自己开终端：`autoLaunch`（默认开）会在
   端口不通时自动查找并启动它，也可以显式调工具 `zcode_launch`。手动等价命令：
@@ -50,7 +50,7 @@
 
 ## 安装
 
-三种装法，按场景选一条。装完都要**重启 DSH Desktop**（host 半身不热重载）。
+三种装法，按场景选一条。装完都要**重启 DeepSeek Harness app**（host 半身不热重载）。
 
 ### A. 在 DSH 界面里装（最省事，无需克隆）
 
@@ -91,7 +91,7 @@ dsh plugin --profile web add "github:ORIOW/dsh-zcode-native#v0.5.9"
 向 profile 的 `cordis.patch.yml` 追加本插件的 `insert` 块（见仓库根的
 `cordis.patch.yml`，`id: zcode-native`）。
 
-完成后重启 DSH Desktop，插件即生效（「插件 → 已安装 → dsh-zcode-native」页出现开关与状态卡）。
+完成后重启 DeepSeek Harness app，插件即生效（「插件 → 已安装 → dsh-zcode-native」页出现开关与状态卡）。
 
 ### C. 压缩包 / 本地绝对路径
 
@@ -486,7 +486,7 @@ CLI」「把手动派单排第一」。完整说明见
 
 ## 日志
 
-每次派活在宿主日志（`~/Library/Logs/DSH Desktop/harness.log`）里留两行，出问题先看这里：
+每次派活在宿主日志（`~/Library/Logs/DeepSeek Harness/harness.log`）里留两行，出问题先看这里：
 
 ```
 [zcode-native] ask start port=9222 promptChars=42 waitedMs=0

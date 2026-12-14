@@ -3,7 +3,7 @@
 - 验证时间：2026-10-25 18:20 +08:00
 - 验证角色：独立验证工程师（不信任既有结论，全部重新取证；未修改任何源码）
 - 工作区：`<repo>`
-- 宿主：DSH Desktop **0.2.1-rc.2**，asar = `/Applications/DSH Desktop.app/Contents/Resources/app.asar`（369,209,070 B）
+- 宿主：DeepSeek Harness app **0.2.1-rc.2**，asar = `/Applications/DeepSeek Harness.app/Contents/Resources/app.asar`（369,209,070 B）
 - 验证方式：真实 `node -e` 解析 + asar 字节扫描 + 宿主 js-yaml 实解析 + 隔离 stub 运行
 
 ---
@@ -197,7 +197,7 @@ apply() ran, console.log captured: ["[zcode-native] loaded"]
 
 修掉 **D1** 后即可进入挂载。D2 建议一并修（成本极低）。D3 属文档。
 
-修完后的**唯一有效判据仍是肉眼确认**：重启 DSH Desktop 后，设置页出现「ZCode Native」分区且内容可见。日志不可作判据 —— `ctx.logger.info` 不进 harness.log，且 `slots.inject` 对未声明 slot 静默等待、不报错不打日志。
+修完后的**唯一有效判据仍是肉眼确认**：重启 DeepSeek Harness app 后，设置页出现「ZCode Native」分区且内容可见。日志不可作判据 —— `ctx.logger.info` 不进 harness.log，且 `slots.inject` 对未声明 slot 静默等待、不报错不打日志。
 
 ---
 
@@ -214,7 +214,7 @@ const y=await import('<profile>/node_modules/js-yaml/index.js');
 console.log(JSON.stringify((y.default?.load??y.load)(readFileSync('./cordis.patch.yml','utf8'))))"
 
 # asar 字节计数
-python3 -c "d=open('/Applications/DSH Desktop.app/Contents/Resources/app.asar','rb').read();
+python3 -c "d=open('/Applications/DeepSeek Harness.app/Contents/Resources/app.asar','rb').read();
 print('- insert:',d.count(b'- insert:'),'| type: insert',d.count(b'type: insert'))"
 
 # client 导出实测
@@ -382,7 +382,7 @@ window.__ModuleLoader__.load({
 
 **已确认修对，无需再动**：D1（`inject`）、D3（行数）、README。
 
-**修完 R2-1 后的唯一有效判据不变**：重启 DSH Desktop，设置页出现「ZCode Native」分区。日志仍不可作判据（`slots.inject` 对未声明 slot 静默等待）。但**这次有一个新的可观察信号**：若 R2-1 未修，web 端启动会在控制台/启动审计里报 `web boot: N entries did not activate`，这是比"设置卡不显示"更早、更明确的失败信号。
+**修完 R2-1 后的唯一有效判据不变**：重启 DeepSeek Harness app，设置页出现「ZCode Native」分区。日志仍不可作判据（`slots.inject` 对未声明 slot 静默等待）。但**这次有一个新的可观察信号**：若 R2-1 未修，web 端启动会在控制台/启动审计里报 `web boot: N entries did not activate`，这是比"设置卡不显示"更早、更明确的失败信号。
 
 ### R2.7 复核取证命令
 
