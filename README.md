@@ -24,7 +24,7 @@
 
 ### 宿主兼容性
 
-已在 DeepSeek Harness app `0.3.0-rc.2`（内嵌 dsh `0.3.0-rc.2` / Cordis `4.2.0` / React 19）逐项核对：`startActivation` 的 `prompt` / `parent` 从 0.2.1-rc.2 起就是顶层字段（破坏性变更），插件额外携带嵌套 `spec.request` 只为兼容 0.2.1-rc.1 及更早宿主；`sidebarRightTabs`、`plugins.bundle.config`、`webServer` 路由、provider/run handle 契约均未变化。ZCode 新版本有意关闭 CDP，不是插件 bug；app-server / CLI 因账号额度不足失败也属预期，请改用可用额度或人工清单。
+已在 DeepSeek Harness app `0.3.0-rc.2`（内嵌 dsh `0.3.0-rc.2` / Cordis `4.2.0` / React 19）逐项核对：`startActivation` 的 `prompt` / `parent` 从 0.2.1-rc.2 起就是顶层字段（破坏性变更），宿主已移除嵌套 `request`，插件只传顶层字段并要求宿主 ≥ 0.2.1-rc.2；`sidebarRightTabs`、`plugins.bundle.config`、`webServer` 路由、provider/run handle 契约均未变化。ZCode 新版本有意关闭 CDP，不是插件 bug；app-server / CLI 因账号额度不足失败也属预期，请改用可用额度或人工清单。
 
 - DeepSeek Harness app（宿主）；ZCode **3.17.1**（macOS 实测；Windows 用 `ZCode.exe`，见
   [docs/zcode-native/LAUNCH.md](docs/zcode-native/LAUNCH.md)）。
@@ -57,18 +57,18 @@
 设置 → 插件 → 安装插件，粘贴：
 
 ```
-github:ORIOW/dsh-zcode-native#v0.5.9
+github:ORIOW/dsh-zcode-native#v0.5.10
 ```
 
 面板会装依赖、把它选进 `dsh.profile.bundles`，并按包内 `dsh.bundle.patch` 声明的
-`cordis.patch.yml` 插入插件条目。`#v0.5.9` 是 tag；想让版本彻底钉死，换成本次
+`cordis.patch.yml` 插入插件条目。`#v0.5.10` 是 tag；想让版本彻底钉死，换成本次
 Release 页上那个提交 SHA（`github:ORIOW/dsh-zcode-native#<sha>`）——tag 可以被移动，
 SHA 不能。
 
 同一段字符串也是 CLI 命令的后半截：
 
 ```bash
-dsh plugin --profile web add "github:ORIOW/dsh-zcode-native#v0.5.9"
+dsh plugin --profile web add "github:ORIOW/dsh-zcode-native#v0.5.10"
 ```
 
 `dsh plugin` 只是把参数转发给 profile 目录里的 pnpm，**它只装依赖**：装完要在插件页

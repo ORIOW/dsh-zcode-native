@@ -688,16 +688,13 @@ test('zcode_dispatch hands startActivation the host spec (external backend rules
   const spec = ctx.subagents.activations[0]
   assert.equal(spec.label, '读 README')
   assert.equal(spec.delivery, 'parent')
-  // Top-level shape (host contract since 0.2.1-rc.2) plus the legacy nested
-  // request for ≤0.2.1-rc.1 hosts.
+  // Top-level shape is the only host contract (since 0.2.1-rc.2).
   assert.deepEqual(spec.prompt, [{ type: 'text', text: '读 README.md 第一行' }])
   assert.equal(spec.parent, parent)
-  assert.deepEqual(spec.request.prompt, [{ type: 'text', text: '读 README.md 第一行' }])
-  assert.equal(spec.request.parent, parent)
   for (const key of ['agentOptions', 'agentPreset', 'outputSchema', 'maxDepth']) {
     assert.equal(spec[key], undefined, `${key} must not be forwarded to an external backend`)
-    assert.equal(spec.request[key], undefined, `${key} must not be forwarded to an external backend`)
   }
+  assert.equal(spec.request, undefined, 'nested request must not be forwarded')
 })
 
 test('the two new tools are described as the policy-aware default and the policy reader', () => {

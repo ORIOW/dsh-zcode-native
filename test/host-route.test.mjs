@@ -181,17 +181,15 @@ test('M4: execute hands startActivation the exact host spec', async () => {
   assert.equal(spec.provider, 'zcode')
   assert.equal(spec.label, '读 README')
   assert.equal(spec.delivery, 'parent')
-  // The host reads prompt/parent from the top level (since 0.2.1-rc.2); the
-  // nested request is the legacy shape for ≤0.2.1-rc.1 hosts. Send both.
+  // The host reads prompt/parent from the top level (since 0.2.1-rc.2);
+  // the nested request field no longer exists.
   assert.deepEqual(spec.prompt, [{ type: 'text', text: '读 README.md 第一行' }])
   assert.equal(spec.parent, parent)
-  assert.deepEqual(spec.request.prompt, [{ type: 'text', text: '读 README.md 第一行' }])
-  assert.equal(spec.request.parent, parent)
   // capabilities 全 false ⇒ 这些字段一个都不能出现，否则 assertCapabilities 抛。
   for (const key of ['agentOptions', 'agentPreset', 'outputSchema', 'maxDepth']) {
     assert.equal(spec[key], undefined, `${key} must not be forwarded to an external backend`)
-    assert.equal(spec.request[key], undefined, `${key} must not be forwarded to an external backend`)
   }
+  assert.equal(spec.request, undefined, 'nested request must not be forwarded')
 })
 
 test('M4: an aborted exec signal stops before startActivation', async () => {
@@ -273,12 +271,10 @@ test('cli backend: subagent_zcode_cli routes to the zcode-cli provider', async (
   assert.equal(spec.provider, 'zcode-cli')
   assert.deepEqual(spec.prompt, [{ type: 'text', text: '在本仓库跑 node --test' }])
   assert.equal(spec.parent, parent)
-  assert.deepEqual(spec.request.prompt, [{ type: 'text', text: '在本仓库跑 node --test' }])
-  assert.equal(spec.request.parent, parent)
   for (const key of ['agentOptions', 'agentPreset', 'outputSchema', 'maxDepth']) {
     assert.equal(spec[key], undefined, `${key} must not be forwarded to an external backend`)
-    assert.equal(spec.request[key], undefined, `${key} must not be forwarded to an external backend`)
   }
+  assert.equal(spec.request, undefined, 'nested request must not be forwarded')
 })
 
 test('app-server backend: subagent_zcode_appserver hands startActivation the full spec', async () => {
@@ -295,12 +291,10 @@ test('app-server backend: subagent_zcode_appserver hands startActivation the ful
   assert.equal(spec.provider, 'zcode-app-server')
   assert.deepEqual(spec.prompt, [{ type: 'text', text: '在本仓库跑 node --test' }])
   assert.equal(spec.parent, parent)
-  assert.deepEqual(spec.request.prompt, [{ type: 'text', text: '在本仓库跑 node --test' }])
-  assert.equal(spec.request.parent, parent)
   for (const key of ['agentOptions', 'agentPreset', 'outputSchema', 'maxDepth']) {
     assert.equal(spec[key], undefined, `${key} must not be forwarded to an external backend`)
-    assert.equal(spec.request[key], undefined, `${key} must not be forwarded to an external backend`)
   }
+  assert.equal(spec.request, undefined, 'nested request must not be forwarded')
 })
 
 test('checklist: zcode_dispatch_checklist hands back the manual procedure', async () => {
